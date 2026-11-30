@@ -38,19 +38,19 @@
 
 <p align="center">
   Arc’s sidebar and Dia’s polish on real Chromium.<br>
-  Free and open source. Ads and trackers stay out.
+  Free and open source. Full uBlock Origin built in. Zero built-in AI — bring your own agent with <code>ardia</code> CLI.
 </p>
 
 <h3 align="center">
-  <a href="https://github.com/ardia-browser/ardia/releases/download/v0.2.49/Ardia-0.2.49.dmg">Download Ardia 0.2.49 for Mac</a>
+  <a href="https://github.com/ardia-browser/ardia/releases/download/v0.2.49/Ardia-0.2.49.dmg">Download Ardia 0.2.49 for Mac</a> · <a href="https://ardia.dev/downloads/">Windows, Linux, iPhone &amp; Android</a>
 </h3>
 
 <p align="center">
   136 MB DMG · macOS 14 Sonoma or later · Apple Silicon · Notarized by Apple<br>
   Like your paint wet? <a href="https://ardia.dev/nightly">The nightly</a> has every fix the day it’s made, smudges and all.<br>
   Homebrew: <code>brew install ardia-browser/tap/ardia</code> · nightly: <code>brew install ardia-browser/tap/ardia@nightly</code><br>
-  On your phone: <a href="https://testflight.apple.com/join/yXHasDmr">iPhone (TestFlight)</a> · <a href="https://github.com/ardia-browser/ardia/releases/download/android-v1.0.2/Ardia-1.0.2.apk">Android (APK)</a><br>
-  <a href="https://ardia.dev">ardia.dev</a> · <a href="https://ardia.dev/release-notes">What’s new</a> · <a href="https://github.com/ardia-browser/ardia/releases">All releases</a> · <a href="https://discord.gg/TdhuXrbcA6">Discord</a>
+  Also on: <a href="https://ardia.dev/downloads/">Windows (x64 &amp; Arm64)</a> · <a href="https://ardia.dev/downloads/">Linux (x86-64)</a> · <a href="https://testflight.apple.com/join/yXHasDmr">iPhone (TestFlight)</a> · <a href="https://github.com/ardia-browser/ardia/releases/download/android-v1.0.2/Ardia-1.0.2.apk">Android (APK)</a><br>
+  <a href="https://ardia.dev">ardia.dev</a> · <a href="https://ardia.dev/arc/">Moving from Arc</a> · <a href="https://ardia.dev/cli/">CLI for Claude Code &amp; Codex</a> · <a href="https://ardia.dev/benchmarks/">Benchmarks</a> · <a href="https://ardia.dev/release-notes/">Changelog</a> · <a href="https://discord.gg/TdhuXrbcA6">Discord</a>
 </p>
 
 <p align="center">
@@ -152,7 +152,7 @@ packages/
 The Linux desktop target is `apps/desktop`, for x86-64 Linux on Wayland or X11. Releases ship it as a `.deb`
 (`sudo apt install ./Ardia-<version>-linux-x64.deb`), an `.rpm` (`sudo dnf install ./Ardia-<version>-linux-x64.rpm`),
 a Flatpak (`flatpak install --user ./Ardia-<version>-linux-x64.flatpak`), an AppImage, a tarball and an Arch source
-package, and stables as `ardia-bin` on the AUR: [docs/linux-port.md › Installing on Linux](docs/linux-port.md#installing-on-linux). The same
+package (`makepkg -si`), all from the release page: [docs/linux-port.md › Installing on Linux](docs/linux-port.md#installing-on-linux). The same
 file has the source-build and packaging instructions. It builds against the dedicated Linux Chromium host.
 
 The macOS app requires Xcode 26+, CocoaPods, Node 24 (pinned in `.nvmrc`), pnpm 12.

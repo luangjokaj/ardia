@@ -237,17 +237,20 @@ export function useCardPlacement(id: string, g: DeckGeometry, motion: DeckMotion
   }, [g, id]);
   const cardLayer = useAnimatedStyle(() => ({ zIndex: placed.value.z }));
   const overCardLayer = useAnimatedStyle(() => ({ zIndex: placed.value.z + 1 }));
-  const cardMotion = useAnimatedStyle(() => {
+  const cardCorner = useAnimatedStyle(() => {
     const p = placed.value.pose;
     const corner = p.corner + (restCorner - g.cardCorner) * placed.value.rest;
+    return { borderRadius: placed.value.launcher ? restCorner : corner / Math.max(p.scale, 0.01) };
+  }, [g, restCorner]);
+  const cardMotion = useAnimatedStyle(() => {
+    const p = placed.value.pose;
     return {
       opacity: covering.value === id ? 0 : p.opacity,
-      borderRadius: placed.value.launcher ? restCorner : corner / Math.max(p.scale, 0.01),
       transform: [{ translateX: p.x - g.cardWidth / 2 }, { translateY: p.y - g.cardHeight / 2 }, { scale: p.scale }],
     };
-  }, [g, restCorner]);
+  }, [g]);
   const reachMotion = useAnimatedStyle(() => reachPose(g, placed.value.pose), [g]);
-  return { placed, cardStyle: [cardLayer, cardMotion], reachStyle: [overCardLayer, reachMotion] };
+  return { placed, cardStyle: [cardLayer, cardCorner, cardMotion], reachStyle: [overCardLayer, reachMotion] };
 }
 
 export type DeckCardProps = Props;
@@ -273,18 +276,22 @@ export const DeckCard = memo(function DeckCard({ tab, index, geometry: g, motion
     const pulled = now.phase === DECK_PHASE.pulling;
     const revealed = pulled ? Math.min(Math.max(now.revealProgress, 0), 1) : 1;
     const tucks = pulled && m.role !== "expanded" && now.expanded >= 0;
-    const p = tucks ? { ...slot, ...pullTuck(cardPose(g, "expanded", now.expanded - now.scroll, now.scaleProgress, now.positionProgress, 0, 0, false, now.riseProgress), slot, revealed) } : slot;
+    const tucked = tucks ? pullTuck(cardPose(g, "expanded", now.expanded - now.scroll, now.scaleProgress, now.positionProgress, 0, 0, false, now.riseProgress), slot, revealed) : null;
+    const p = tucked ? { ...slot, ...tucked, corner: (slot.corner / Math.max(slot.scale, 0.01)) * tucked.scale } : slot;
     const top = p.y - (g.cardHeight * p.scale) / 2 - tabsLayout.headerGap - tabsLayout.headerHeight;
     const cardLeft = p.x - (g.cardWidth * p.scale) / 2;
     return { pose: p, top, place: arcHeader ? deckArcHeaderPlacement(cardLeft, p.visible) : deckHeaderPlacement(cardLeft, p.visible), z: m.z, expanded: m.role === "expanded", shown: 1, headed: revealed };
   }, [g, id, arcHeader]);
   const cardLayer = useAnimatedStyle(() => ({ zIndex: placed.value.z }));
   const overCardLayer = useAnimatedStyle(() => ({ zIndex: placed.value.z + 1 }));
+  const cardCorner = useAnimatedStyle(() => {
+    const p = placed.value.pose;
+    return { borderRadius: p.corner / Math.max(p.scale, 0.01) };
+  });
   const cardStyle = useAnimatedStyle(() => {
     const p = placed.value.pose;
     return {
       opacity: covering.value === id ? 0 : p.opacity * placed.value.shown,
-      borderRadius: p.corner / Math.max(p.scale, 0.01),
       transform: [{ translateX: p.x - g.cardWidth / 2 }, { translateY: p.y - g.cardHeight / 2 }, { scale: p.scale }],
     };
   }, [g]);
@@ -334,6 +341,7 @@ export const DeckCard = memo(function DeckCard({ tab, index, geometry: g, motion
           styles.card,
           { width: g.cardWidth, height: g.cardHeight, borderColor: theme.cardEdge, backgroundColor: tone.top ?? theme.canvas },
           cardLayer,
+          cardCorner,
           cardStyle,
         ]}
       >
@@ -460,7 +468,7 @@ export function DeckCardMenu({ tab, index, onClose, fill, corner = DECK.cardRadi
   );
 }
 
-export const deckHeaderTitle = (tab: BrowserTab, title: string): string => (tab.isPrivate ? iPhoneOr("Incognito", title) : title);
+export const deckHeaderTitle = (tab: BrowserTab, title: string): string => (tab.isPrivate ? "Incognito" : title);
 
 export function CardIcon({ tab }: { tab: BrowserTab }) {
   return tab.isPrivate ? (
@@ -561,7 +569,7 @@ export function OpeningCard({ tab, geometry: g, centerX, centerY, growsAtMount =
 
 const COVER_NEAR_END_PX = 2;
 const HEADER_ROW_ROOM = 2000;
-const HEADER_TITLE_FONT = iPhoneOr<{ fontSize: number; lineHeight: number }>(font.footnote, font.caption);
+const HEADER_TITLE_FONT: { fontSize: number; lineHeight: number } = font.footnote;
 
 export function ReceivedBadge() {
   const theme = useTheme();
