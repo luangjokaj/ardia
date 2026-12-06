@@ -40,7 +40,6 @@ const REVIEWED: &[(&str, &str)] = &[
     ("control_signals.rs add_observer block", "per-event"),
     ("control_signals.rs watch_user_idle thread", "per-event"),
     ("coordinator.rs arc_themes thread", "no-telemetry"),
-    ("coordinator.rs boot_session thread", "token-captured"),
     (
         "coordinator.rs save_intro_music_muted thread",
         "no-telemetry",
@@ -50,7 +49,7 @@ const REVIEWED: &[(&str, &str)] = &[
         "download_hooks.rs recover_download_moves thread",
         "token-captured",
     ),
-    ("favicons.rs start thread", "token-captured"),
+    ("favicons.rs start_with_prune_idle thread", "token-captured"),
     ("file_coordination.rs moving block", "synchronous"),
     ("file_coordination.rs read block", "synchronous"),
     ("file_coordination.rs with_deadline thread", "no-telemetry"),
@@ -58,6 +57,10 @@ const REVIEWED: &[(&str, &str)] = &[
     ("folder_watch.rs drop dispatch", "per-event"),
     ("folder_watch.rs post dispatch", "per-event"),
     ("folder_watch.rs post dispatch", "per-event"),
+    (
+        "full_screen_menu_bar.rs observe_space_changes block",
+        "per-event",
+    ),
     ("global_hotkey.rs watch_activation block", "per-event"),
     ("hidden_frames.rs nudge_on_demand executor", "per-event"),
     ("import.rs save_imported_folders thread", "no-telemetry"),
@@ -73,6 +76,14 @@ const REVIEWED: &[(&str, &str)] = &[
     ("link_activation.rs hold block", "per-event"),
     ("link_activation.rs install_hook block", "no-telemetry"),
     ("link_activation.rs observe block", "per-event"),
+    (
+        "linux_page_keys.rs dispatch_page_shortcut executor",
+        "no-telemetry",
+    ),
+    (
+        "linux_page_keys.rs dispatch_page_shortcut executor",
+        "no-telemetry",
+    ),
     ("little_handoff.rs observe_resign_active block", "per-event"),
     (
         "little_handoff.rs observe_workspace_activations block",
@@ -81,6 +92,8 @@ const REVIEWED: &[(&str, &str)] = &[
     ("little_handoff.rs watch_app_links block", "per-event"),
     ("live/mod.rs start thread", "per-event"),
     ("menu_tracking.rs observe block", "per-event"),
+    ("mouse_gestures/mac.rs install block", "per-event"),
+    ("mouse_gestures/mac.rs observe block", "per-event"),
     ("mouse_shortcuts.rs install block", "per-event"),
     ("native_messaging.rs observe_activation block", "per-event"),
     ("notifications.rs post block", "no-telemetry"),
@@ -125,6 +138,7 @@ const REVIEWED: &[(&str, &str)] = &[
     ("scroll_phase.rs install block", "per-event"),
     ("scroll_phase.rs install block", "per-event"),
     ("scroll_phase.rs install block", "per-event"),
+    ("scroll_phase.rs install block", "per-event"),
     ("scroll_zoom.rs install block", "per-event"),
     (
         "settings_services.rs choose_unpacked_extension thread",
@@ -166,6 +180,9 @@ const REVIEWED: &[(&str, &str)] = &[
         "system_permissions.rs ask_for_notifications block",
         "no-telemetry",
     ),
+    ("system_state.rs start_notifications block", "per-event"),
+    ("system_state.rs start_notifications block", "per-event"),
+    ("system_state.rs start_notifications dispatch", "per-event"),
     ("tab_lifecycle.rs start_tab_lifecycle thread", "per-event"),
     ("telemetry.rs warm_off_main thread", "no-telemetry"),
     ("telemetry.rs warm_off_main thread", "no-telemetry"),
@@ -225,7 +242,6 @@ const REVIEWED: &[(&str, &str)] = &[
     ("webkit/page.rs fallback_find block", "no-telemetry"),
     ("webkit/page.rs fallback_find block", "no-telemetry"),
     ("webkit/page.rs find block", "no-telemetry"),
-    ("webkit/page_safety.rs show_next_dialog block", "per-event"),
     (
         "webkit/site_data/native.rs all_cookies block",
         "no-telemetry",
@@ -263,6 +279,8 @@ const QUEUE_REASONS: &[&str] = &[
 ];
 
 const REVIEWED_QUEUES: &[(&str, &str)] = &[
+    ("app_link_tabs.rs notes", "no-telemetry"),
+    ("app_link_tabs.rs openings", "no-telemetry"),
     ("capture/save.rs items", "data"),
     ("control_doorbell.rs queued", "token-captured"),
     ("control_events.rs queues", "data"),
@@ -280,6 +298,7 @@ const REVIEWED_QUEUES: &[(&str, &str)] = &[
     ("link_clicks.rs notes", "no-telemetry"),
     ("link_clicks.rs tabs", "no-telemetry"),
     ("link_sources.rs SENDERS", "data"),
+    ("linux_page_keys.rs held", "data"),
     ("notifications_freedesktop.rs early", "data"),
     ("notifications_freedesktop.rs shown", "data"),
     ("page_swipe.rs queued", "data"),

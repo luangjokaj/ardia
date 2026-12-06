@@ -114,18 +114,7 @@ impl Tx<'_> {
         let lead = self.require_tab(&anchor)?;
         let tile = lead.pin.as_ref().is_some_and(TabPin::is_tile);
         let row = lead.pin.as_ref().is_some_and(TabPin::is_row);
-        let settled_rows = existing.as_ref().map_or(0, |v| {
-            v.tab_ids()
-                .iter()
-                .filter(|id| {
-                    self.s
-                        .tabs
-                        .get(*id)
-                        .is_some_and(|t| t.pin.as_ref().is_some_and(TabPin::is_row))
-                })
-                .count()
-        });
-        let joins_lane = !row || settled_rows >= 2;
+        let joins_lane = self.fresh_pane_joins_lane(&lead, existing.as_deref());
         let index = (!tile && joins_lane).then(|| self.after_panes(&w, &anchor));
         let pin = (row && joins_lane).then_some(TabPin::Row);
         let tab = self.new_tab(
@@ -154,6 +143,114 @@ impl Tx<'_> {
         self.reorder_window(window);
         self.activate(&tab);
         Ok(tab)
+    }
+
+    fn fresh_pane_joins_lane(&self, lead: &Tab, existing: Option<&SplitView>) -> bool {
+        let row_pinned = |id: &TabId| {
+            self.s
+                .tabs
+                .get(id)
+                .is_some_and(|t| t.pin.as_ref().is_some_and(TabPin::is_row))
+        };
+        let settled_rows = existing.map_or(0, |v| {
+            v.tab_ids().iter().filter(|id| row_pinned(id)).count()
+        });
+        !lead.pin.as_ref().is_some_and(TabPin::is_row) || settled_rows >= 2
+    }
+
+    pub(super) fn split_link_tab(&mut self, tab: &TabId, page: &TabId) -> Result<(), ActionError> {
+        let anchor = self.s.peek_source_of(page).unwrap_or(page).clone();
+        self.require_listed_tab(tab)?;
+        let split = self.split_beside_page(tab, &anchor);
+        if split.is_ok()
+            && anchor != *page
+            && let Some(window) = self.s.tabs.get(&anchor).map(|t| t.window_id.clone())
+        {
+            self.close_peek(&window)?;
+        }
+        Ok(())
+    }
+
+    fn split_beside_page(&mut self, tab: &TabId, anchor: &TabId) -> Result<(), ActionError> {
+        let anchor = anchor.clone();
+        if *tab == anchor {
+            return Err(ActionError::Invalid("a tab can't split with itself"));
+        }
+        let link = self.require_listed_tab(tab)?;
+        let lead = self.require_listed_tab(&anchor)?;
+        let window = lead.window_id.clone();
+        if link.window_id != window || link.profile_id != lead.profile_id {
+            return Err(ActionError::Invalid(
+                "split tabs must share a window and profile",
+            ));
+        }
+        if self
+            .s
+            .window(window.as_str())
+            .is_none_or(|w| w.kind == WindowKind::LittleArdia)
+        {
+            return Err(ActionError::Invalid("Little Ardia shows no split"));
+        }
+        if self.s.split_of(tab.as_str()).is_some() {
+            return Err(ActionError::Invalid("the link is already split"));
+        }
+        let existing = self.s.split_of(anchor.as_str()).cloned();
+        let displaced = existing.as_ref().and_then(|split| {
+            let panes = split.tab_ids();
+            let at = panes.iter().position(|p| *p == anchor)?;
+            let full =
+                !SplitView::can_insert(Some(split.as_ref()), anchor.as_str(), SplitSide::Right);
+            let next = panes
+                .get(at + 1)
+                .or_else(|| panes.last().filter(|_| full))?;
+            (*next != anchor).then(|| next.clone())
+        });
+        let view = match (&existing, &displaced) {
+            (Some(split), Some(pane)) => {
+                let ids: Vec<TabId> = split
+                    .tab_ids()
+                    .into_iter()
+                    .map(|id| if id == *pane { tab.clone() } else { id })
+                    .collect();
+                split.with_pane_ids(&ids)
+            }
+            (Some(split), None) => split
+                .inserted(&anchor, tab, SplitSide::Right)
+                .ok_or(ActionError::Invalid("this split is full"))?,
+            (None, _) => SplitView::paired(
+                self.ids.split(),
+                window.clone(),
+                &anchor,
+                tab,
+                SplitSide::Right,
+            ),
+        };
+        let joins_lane = self.fresh_pane_joins_lane(&lead, existing.as_deref());
+        if link.opener_id.as_ref() != Some(&anchor)
+            && let Some(link) = self.tab_mut(tab)
+        {
+            link.opener_id = Some(anchor.clone());
+            link.link_opener_id = Some(anchor.clone());
+        }
+        if joins_lane {
+            self.join_lane(&anchor, std::slice::from_ref(tab));
+        }
+        let id = view.id.clone();
+        self.replace_split(&id, Some(view));
+        if joins_lane && !lead.pin.as_ref().is_some_and(TabPin::is_tile) {
+            self.place_beside_panes(&window, tab, &anchor);
+        }
+        if let Some(pane) =
+            displaced.filter(|p| self.s.tabs.get(p).is_some_and(|t| t.pin.is_none()))
+        {
+            self.place_beside_panes(&window, &pane, &anchor);
+        }
+        self.reorder_window(&window);
+        if self.order_tabs_as_panes(&window, &id) {
+            self.reorder_window(&window);
+        }
+        self.out.split = Some(id);
+        Ok(())
     }
 
     pub(super) fn drop_into_split(
@@ -276,10 +373,64 @@ impl Tx<'_> {
         pane: &TabId,
         tab: &TabId,
     ) -> Result<(), ActionError> {
+        let (split, held) = self.pane_taker(pane, tab)?;
+        self.leave_own_split(tab);
+        self.join_lane(pane, std::slice::from_ref(tab));
+        self.fill_pane(&split, pane, tab)?;
+        self.close_tabs(std::slice::from_ref(pane), false);
+        self.reorder_window(&held.window_id);
+        self.activate(tab);
+        Ok(())
+    }
+
+    pub(super) fn put_tab_in_pane(&mut self, pane: &TabId, tab: &TabId) -> Result<(), ActionError> {
+        let (split, held) = self.pane_taker(pane, tab)?;
+        let top_app = self
+            .s
+            .tabs
+            .get(tab)
+            .is_some_and(|t| t.pin.as_ref().is_some_and(TabPin::is_tile));
+        let incoming = if top_app {
+            self.duplicate(tab, true)?
+        } else {
+            self.leave_own_split(tab);
+            tab.clone()
+        };
+        self.join_lane(pane, std::slice::from_ref(&incoming));
+        self.fill_pane(&split, pane, &incoming)?;
+        let window = held.window_id.clone();
+        if !held.pin.as_ref().is_some_and(TabPin::is_tile) {
+            self.take_pane_slot(&window, &incoming, pane);
+        }
+        self.reorder_window(&window);
+        if self.order_tabs_as_panes(&window, &split) {
+            self.reorder_window(&window);
+        }
+        self.out.split = Some(split);
+        self.activate(&incoming);
+        Ok(())
+    }
+
+    fn take_pane_slot(&mut self, window: &WindowId, tab: &TabId, pane: &TabId) {
+        let Some(w) = self.s.windows.get(window) else {
+            return;
+        };
+        let mut order: Vec<TabId> = w.tab_ids.iter().filter(|t| *t != tab).cloned().collect();
+        let Some(at) = order.iter().position(|t| t == pane) else {
+            return;
+        };
+        order.insert(at, tab.clone());
+        if order != w.tab_ids
+            && let Some(w) = self.window_mut(window)
+        {
+            w.tab_ids = order;
+        }
+    }
+
+    fn pane_taker(&self, pane: &TabId, tab: &TabId) -> Result<(SplitId, Arc<Tab>), ActionError> {
         let split = self
             .s
             .split_of(pane.as_str())
-            .cloned()
             .ok_or(ActionError::Invalid("the pane isn't split"))?;
         let held = self.require_tab(pane)?;
         let incoming = self.require_listed_tab(tab)?;
@@ -289,27 +440,30 @@ impl Tx<'_> {
         {
             return Err(ActionError::Invalid("that tab can't take this pane"));
         }
+        Ok((split.id.clone(), held))
+    }
+
+    fn leave_own_split(&mut self, tab: &TabId) {
         if let Some(own) = self.s.split_of(tab.as_str()).cloned() {
             let rest = own.without_panes(&HashSet::from([tab.clone()]));
             self.replace_split(&own.id, Some(rest));
         }
-        self.join_lane(pane, std::slice::from_ref(tab));
-        let current = self.require_split(&split.id)?;
+    }
+
+    fn fill_pane(&mut self, split: &SplitId, pane: &TabId, tab: &TabId) -> Result<(), ActionError> {
+        let current = self.require_split(split)?;
         let ids: Vec<TabId> = current
             .tab_ids()
             .into_iter()
             .map(|id| if id == *pane { tab.clone() } else { id })
             .collect();
-        self.replace_split(&split.id, Some(current.with_pane_ids(&ids)));
-        self.close_tabs(std::slice::from_ref(pane), false);
-        self.reorder_window(&held.window_id);
-        self.activate(tab);
+        self.replace_split(split, Some(current.with_pane_ids(&ids)));
         Ok(())
     }
 
     pub(super) fn remove_empty_split_pane(&mut self, tab: &TabId) -> Result<(), ActionError> {
         let held = self.require_tab(tab)?;
-        let empty = held.url.is_empty() || held.url.starts_with("ardia://newtab");
+        let empty = crate::tabs::is_new_tab_url(&held.url);
         if !empty || self.s.split_of(tab.as_str()).is_none() {
             return Err(ActionError::Invalid(
                 "only an empty split pane closes this way",

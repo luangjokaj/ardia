@@ -6,6 +6,7 @@ pub mod native;
 pub mod popup;
 
 use std::collections::HashMap;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -31,6 +32,7 @@ use crate::pages::bookmarks::open::{self, OpenAll, OpenMode};
 use crate::primitives::controls::tooltip;
 use crate::primitives::favicon::{Favicon, favicon_of, render_favicon, resolve_favicon};
 use crate::window::chrome::{Chrome, TabDrag};
+use crate::window::layout::{ChromeLayout, Rect};
 
 pub const MANY_LINKS: usize = 15;
 pub const FOLDER_MANY: &str = "This folder has a lot of bookmarks.";
@@ -54,6 +56,14 @@ pub fn panel_key(parent: &BookmarkId, from: usize) -> String {
     }
 }
 
+pub struct MenuListCache {
+    pub tree: Arc<BookmarkTree>,
+    pub parent: BookmarkId,
+    pub from: usize,
+    pub ids: Rc<[BookmarkId]>,
+    pub revision: u64,
+}
+
 pub struct BarUi {
     pub panels: Vec<Panel>,
     pub sprung: bool,
@@ -72,10 +82,11 @@ pub struct BarUi {
     pub slides: HashMap<String, fit::Slide>,
     pub line_x: Option<fit::Slide>,
     pub line_fade: crate::primitives::tokens::Tween,
-    pub drag_x: Option<f32>,
+    pub drag_at: Option<(f32, f32)>,
     pub sidebar_edge: SidebarEdge,
     pub appear: HashMap<String, Instant>,
     pub closing: Vec<(Panel, Instant)>,
+    pub menu_lists: HashMap<String, MenuListCache>,
 }
 
 pub fn appear_key(panel: &Panel) -> String {
@@ -86,28 +97,32 @@ pub fn appear_key(panel: &Panel) -> String {
 pub struct SidebarEdge {
     pub trailing: bool,
     pub x: f32,
+    pub floating: Option<Rect>,
 }
 
 impl SidebarEdge {
-    pub fn of(c: &Chrome) -> SidebarEdge {
-        match c.layout.sidebar {
-            Some(rect) if c.layout.trailing => SidebarEdge {
+    pub fn of(layout: &ChromeLayout) -> SidebarEdge {
+        let floating = layout.sidebar.is_none().then_some(layout.peek).flatten();
+        match layout.shown_sidebar() {
+            Some(rect) if layout.trailing => SidebarEdge {
                 trailing: true,
                 x: rect.x,
+                floating,
             },
             Some(rect) => SidebarEdge {
                 trailing: false,
                 x: rect.x + rect.w,
+                floating,
             },
             None => SidebarEdge::default(),
         }
     }
 
-    pub fn holds(self, x: f32) -> bool {
-        if self.trailing {
-            x > self.x
-        } else {
-            x < self.x
+    pub fn holds(self, x: f32, y: f32) -> bool {
+        match self.floating {
+            Some(rect) => rect.contains(x, y),
+            None if self.trailing => x > self.x,
+            None => x < self.x,
         }
     }
 }
@@ -132,10 +147,11 @@ impl BarUi {
             slides: HashMap::new(),
             line_x: None,
             line_fade: crate::primitives::tokens::Tween::at(0.0),
-            drag_x: None,
+            drag_at: None,
             sidebar_edge: SidebarEdge::default(),
             appear: HashMap::new(),
             closing: Vec::new(),
+            menu_lists: HashMap::new(),
         }
     }
 
@@ -153,7 +169,29 @@ impl BarUi {
     }
 
     pub fn folder_over_sidebar(&self, folder: bool) -> bool {
-        folder && self.spot.is_none() && self.drag_x.is_some_and(|x| self.sidebar_edge.holds(x))
+        folder
+            && self
+                .drag_at
+                .is_some_and(|(x, y)| self.sidebar_edge.holds(x, y) && !self.over_open_menu(x, y))
+    }
+
+    fn over_open_menu(&self, x: f32, y: f32) -> bool {
+        let closing = self.closing.iter().map(|(panel, _)| panel);
+        self.panels.iter().chain(closing).any(|panel| {
+            self.rect(&format!("menu:{}", panel.level))
+                .is_some_and(|r| x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h)
+        })
+    }
+
+    fn end_drag(&mut self, cx: &mut gpui::Context<Self>) -> Option<Spot> {
+        self.dragging = None;
+        self.drag_at = None;
+        self.spring = None;
+        if self.sprung {
+            self.close_all(false);
+        }
+        cx.notify();
+        self.spot.take()
     }
 
     pub fn menu_open(&self) -> bool {
@@ -451,7 +489,27 @@ pub fn open_bookmark_url(host: &Arc<dyn UiHost>, window: &WindowId, url: &str, m
         }
         return;
     }
+    if keeps_pinned_page(&host.store().snapshot(), window, mode) {
+        return open_beside_pinned_tab(host, window, url);
+    }
     open::open_url(host, window, url, mode);
+}
+
+pub fn keeps_pinned_page(state: &BrowserState, window: &WindowId, mode: OpenMode) -> bool {
+    mode == OpenMode::Current
+        && state
+            .active_tab(window.as_str())
+            .is_some_and(|tab| state.in_pinned_container(tab.id.as_str()))
+}
+
+fn open_beside_pinned_tab(host: &Arc<dyn UiHost>, window: &WindowId, url: &str) {
+    let tabs_in =
+        |state: &BrowserState| state.window(window.as_str()).map_or(0, |w| w.tab_ids.len());
+    let before = tabs_in(&host.store().snapshot());
+    open::open_url(host, window, url, OpenMode::Foreground);
+    if tabs_in(&host.store().snapshot()) > before {
+        ardia_telemetry::counts::count("bookmarks_kept_pinned_tab");
+    }
 }
 
 pub fn copy_links(links: &[(String, String)], markdown: bool, cx: &mut App) {
@@ -510,6 +568,15 @@ pub fn add_folder_to_sidebar(
     window: &WindowId,
     profile: &ProfileId,
 ) {
+    place_folder_in_sidebar(host, folder, window, profile);
+}
+
+fn place_folder_in_sidebar(
+    host: &Arc<dyn UiHost>,
+    folder: &BookmarkId,
+    window: &WindowId,
+    profile: &ProfileId,
+) -> bool {
     let made = groups::add_folder_groups(
         host,
         Some(window),
@@ -518,6 +585,7 @@ pub fn add_folder_to_sidebar(
         false,
     );
     groups::note_left_out(host, &made);
+    !made.groups.is_empty()
 }
 
 pub fn restore_arc(
@@ -707,10 +775,12 @@ impl Render for BarDrag {
             window.request_animation_frame();
         }
         let to_sidebar = self.ui.read(cx).folder_over_sidebar(self.folder);
+        let titled = !self.title.is_empty();
         div()
+            .debug_selector(|| "bookmarks-bar-ghost".into())
             .w(px(self.width.max(fit::ITEM)))
             .h(px(fit::ITEM))
-            .px(px(fit::PADDING))
+            .when(titled, |this| this.px(px(fit::PADDING)))
             .rounded(px(fit::RADIUS))
             .bg(p.panel)
             .border(px(if to_sidebar { fit::DROP_RING } else { 0.5 }))
@@ -726,26 +796,34 @@ impl Render for BarDrag {
             .opacity(fit::GHOST_OPACITY * shown)
             .flex()
             .items_center()
+            .when(!titled, |this| this.justify_center())
             .gap(px(fit::TITLE_GAP))
-            .child(match self.favicon.as_ref() {
-                Some(shown) => render_favicon(shown, fit::FAVICON, &p),
-                None if self.folder => sf(
-                    self.host.as_ref(),
-                    "folder",
-                    fit::ICON,
-                    fit::ICON_BOX,
-                    p.icon,
-                ),
-                None => div().into_any_element(),
-            })
             .child(
                 div()
-                    .min_w_0()
-                    .truncate()
-                    .text_size(px(fit::text()))
-                    .text_color(p.text)
-                    .child(self.title.clone()),
+                    .debug_selector(|| "bookmarks-bar-ghost-icon".into())
+                    .flex_none()
+                    .child(match self.favicon.as_ref() {
+                        Some(shown) => render_favicon(shown, fit::FAVICON, &p),
+                        None if self.folder => sf(
+                            self.host.as_ref(),
+                            "folder",
+                            fit::ICON,
+                            fit::ICON_BOX,
+                            p.icon,
+                        ),
+                        None => div().into_any_element(),
+                    }),
             )
+            .when(titled, |this| {
+                this.child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(px(fit::text()))
+                        .text_color(p.text)
+                        .child(self.title.clone()),
+                )
+            })
     }
 }
 
@@ -850,6 +928,7 @@ pub fn measure(ui: &Entity<BarUi>, key: String) -> impl IntoElement {
 struct Item {
     id: BookmarkId,
     title: String,
+    label: String,
     url: Option<String>,
     favicon: Option<Favicon>,
     folder: bool,
@@ -890,7 +969,7 @@ pub struct BarView {
 
 pub fn bookmarks_bar(c: &Chrome, width: f32, window: &Window, cx: &mut App) -> AnyElement {
     let ctx = BarCtx::of(c, cx);
-    let edge = SidebarEdge::of(c);
+    let edge = SidebarEdge::of(c.layout);
     ctx.ui.update(cx, |ui, _| ui.sidebar_edge = edge);
     BarView {
         tree: c.state.bookmarks_of(&ctx.profile).cloned(),
@@ -941,7 +1020,7 @@ impl RenderOnce for BarView {
             let Some(node) = tree.get(id.as_str()) else {
                 continue;
             };
-            let title = node.title().trim().to_owned();
+            let label = node.label().trim().to_owned();
             let (url, favicon, folder) = match node {
                 BookmarkNode::Url { url, favicon, .. } => (
                     Some(url.clone()),
@@ -950,11 +1029,16 @@ impl RenderOnce for BarView {
                         &ctx.profile,
                         url,
                         favicon.as_deref(),
-                        &title,
+                        &label,
                     )),
                     false,
                 ),
                 BookmarkNode::Folder { .. } => (None, None, true),
+            };
+            let title = if folder {
+                label.clone()
+            } else {
+                node.title().trim().to_owned()
             };
             let icon_width = if folder { fit::ICON_BOX } else { fit::FAVICON };
             let width = fit::chip_width(
@@ -965,6 +1049,7 @@ impl RenderOnce for BarView {
             items.push(Item {
                 id: id.clone(),
                 title,
+                label,
                 url,
                 favicon,
                 folder,
@@ -1210,8 +1295,11 @@ impl RenderOnce for BarView {
                 open_bar_menu(&menu_ctx, None, menu_handle, cx);
             })
             .on_drag_move::<BarDrag>(move |event, _, cx| {
-                let x = crate::scale::points(event.event.position.x);
-                mover.ui.update(cx, |ui, _| ui.drag_x = Some(x));
+                let at = (
+                    crate::scale::points(event.event.position.x),
+                    crate::scale::points(event.event.position.y),
+                );
+                mover.ui.update(cx, |ui, _| ui.drag_at = Some(at));
                 let inside = event.bounds.contains(&event.event.position);
                 let dragged = event.drag(cx).id.clone();
                 track_bar(&mover, inside, event.event.position, Some(&dragged), cx);
@@ -1341,11 +1429,7 @@ fn bar_item(
 ) -> AnyElement {
     let p = ctx.p;
     let key = format!("bar:{}", item.id);
-    let tip: SharedString = match &item.url {
-        Some(url) if !item.title.is_empty() => format!("{}\n{url}", item.title).into(),
-        Some(url) => url.clone().into(),
-        None => item.title.clone().into(),
-    };
+    let tip: SharedString = fit::chip_tip(&item.title, item.url.as_deref()).into();
     let clicker = ctx.clone();
     let hover = ctx.clone();
     let middle = ctx.clone();
@@ -1365,7 +1449,7 @@ fn bar_item(
     };
     let title = (!item.title.is_empty()).then(|| SharedString::from(item.title.clone()));
     let glyph = folder.then_some("folder");
-    let selector = format!("bookmarks-bar-item:{}", item.title);
+    let selector = format!("bookmarks-bar-item:{}", item.label);
     div()
         .id(gpui::ElementId::Name(
             format!("bookmarks-bar-item:{}", item.id).into(),
@@ -1531,7 +1615,12 @@ fn track_bar(
         return;
     };
     let x = crate::scale::points(at.x);
-    let next = if inside {
+    let under_sidebar = ctx
+        .ui
+        .read(cx)
+        .sidebar_edge
+        .holds(x, crate::scale::points(at.y));
+    let next = if inside && !under_sidebar {
         let other = ctx.ui.read(cx).rect("other");
         if let Some(other) = other.filter(|o| x >= o.x - 6.0) {
             let _ = other;
@@ -1634,7 +1723,8 @@ fn finish_stray_drag(ctx: &BarCtx, tree: &BookmarkTree, cx: &mut App) {
         let folder = dragged
             .as_ref()
             .is_some_and(|id| matches!(tree.get(id.as_str()), Some(BookmarkNode::Folder { .. })));
-        (dragged, ui.folder_over_sidebar(folder))
+        let docked = ui.sidebar_edge.floating.is_none();
+        (dragged, docked && ui.folder_over_sidebar(folder))
     });
     ctx.ui.update(cx, |ui, _| ui.spot = None);
     end_drag(ctx, cx);
@@ -1644,16 +1734,27 @@ fn finish_stray_drag(ctx: &BarCtx, tree: &BookmarkTree, cx: &mut App) {
 }
 
 pub fn end_drag(ctx: &BarCtx, cx: &mut App) -> Option<Spot> {
-    ctx.ui.update(cx, |ui, cx| {
-        ui.dragging = None;
-        ui.drag_x = None;
-        ui.spring = None;
-        if ui.sprung {
-            ui.close_all(false);
+    ctx.ui.update(cx, BarUi::end_drag)
+}
+
+pub fn drop_on_floating_sidebar(c: &Chrome) -> impl Fn(&BarDrag, &mut Window, &mut App) + 'static {
+    let host = Arc::clone(c.host);
+    let window_id = c.window.id.clone();
+    let profile = bookmark_profile(&c.window.profile_id);
+    let shown = c.layout.peek;
+    let scale = crate::scale::current();
+    move |drag, window, cx| {
+        drag.ui.update(cx, BarUi::end_drag);
+        let at = window.mouse_position();
+        let on_sidebar = shown
+            .is_some_and(|rect| rect.contains(f32::from(at.x) / scale, f32::from(at.y) / scale));
+        if drag.folder
+            && on_sidebar
+            && place_folder_in_sidebar(&host, &drag.id, &window_id, &profile)
+        {
+            ardia_telemetry::counts::count("bookmarks_bar_folders_to_floating_sidebar");
         }
-        cx.notify();
-        ui.spot.take()
-    })
+    }
 }
 
 pub fn drop_bookmark(ctx: &BarCtx, id: &BookmarkId, cx: &mut App) {
@@ -1849,7 +1950,7 @@ impl RenderOnce for LayerView {
         if active_changed {
             ctx.ui.update(cx, |ui, _| ui.close_all(false));
         }
-        let menus = self.tree.as_deref().map(|tree| {
+        let menus = self.tree.as_ref().map(|tree| {
             menus::render_panels(&ctx, tree, self.layer, self.window_handle, window, cx)
         });
         let dialog_view = dialog::render(&ctx, self.tree.as_deref(), self.dialog_place, window, cx);
@@ -2013,6 +2114,8 @@ pub fn run_command(
             if let (Some(url), Some(tab)) = (url, active) {
                 if is_bookmarklet(&url) {
                     ctx.host.run_bookmarklet(tab, url);
+                } else if keeps_pinned_page(&state, &ctx.window, OpenMode::Current) {
+                    open_beside_pinned_tab(&ctx.host, &ctx.window, &url);
                 } else {
                     ctx.host.navigate(ctx.window.clone(), tab, url);
                 }
@@ -2041,26 +2144,34 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_floating_sidebar_holds_a_dragged_folder_on_either_side() {
+        let leading = SidebarEdge::of(&crate::window::layout::floating_for_tests(false, 1.0));
+        assert!(!leading.trailing && leading.holds(100.0, 60.0) && !leading.holds(400.0, 60.0));
+        assert!(!leading.holds(100.0, 855.0) && !leading.holds(2.0, 60.0));
+        let trailing = SidebarEdge::of(&crate::window::layout::floating_for_tests(true, 1.0));
+        assert!(trailing.trailing && trailing.holds(1300.0, 60.0) && !trailing.holds(900.0, 60.0));
+    }
+
+    #[test]
     fn panels_toggle_cascade_and_close_like_the_old_menus() {
         let mut ui = BarUi::new();
-        let anchor = fit::Rect {
-            x: 0.0,
-            y: 0.0,
-            w: 10.0,
-            h: 10.0,
-        };
         let panel = |key: &str, level| Panel {
             key: key.into(),
             parent: BookmarkId::new(key),
             from: 0,
-            anchor,
+            anchor: fit::Rect {
+                x: 0.0,
+                y: 0.0,
+                w: 10.0,
+                h: 10.0,
+            },
             level,
         };
         ui.toggle_panel(panel("a", 0));
         assert_eq!(ui.panels.len(), 1);
-        ui.open_panel(panel("b", 1), false);
-        ui.open_panel(panel("c", 2), false);
-        ui.open_panel(panel("d", 1), false);
+        for (key, level) in [("b", 1), ("c", 2), ("d", 1)] {
+            ui.open_panel(panel(key, level), false);
+        }
         assert_eq!(
             ui.panels.iter().map(|p| p.key.as_str()).collect::<Vec<_>>(),
             ["a", "d"]
@@ -2070,10 +2181,7 @@ mod tests {
         ui.toggle_panel(panel("a", 0));
         ui.close_all(true);
         ui.toggle_panel(panel("a", 0));
-        assert!(
-            ui.panels.is_empty(),
-            "a click right after an outside close doesn't reopen"
-        );
+        assert!(ui.panels.is_empty());
         assert_eq!(panel_key(&BookmarkId::new("f"), 3), "f+3");
         assert_eq!(
             open_mode_for(Modifiers::command(), false),

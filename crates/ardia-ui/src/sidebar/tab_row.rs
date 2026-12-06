@@ -29,7 +29,6 @@ use crate::sidebar::row_look::{self, RowFill};
 use crate::window::chrome::{Chrome, TabDrag, tab_title};
 
 pub const ROW_GROUP: &str = "tab-row";
-pub const SLEEPING_TITLE_OPACITY: f32 = row_look::SLEEPING_TITLE_OPACITY;
 pub const TITLE_GAP: f32 = 7.0;
 pub const STATUS_GAP: f32 = 6.0;
 pub const STATUS_GLYPH_FRAME: (f32, f32) = (18.0, 16.0);
@@ -166,6 +165,12 @@ pub fn holds_selection(c: &Chrome, tab: &TabId) -> bool {
     selection.len() > 1 && selection.contains(tab)
 }
 
+pub(crate) fn shows_another_split(c: &Chrome, tab: &TabId) -> bool {
+    c.active
+        .and_then(|active| c.state.split_of(active.id.as_str()))
+        .is_some_and(|split| !split.contains(tab.as_str()))
+}
+
 pub(crate) fn plain_press(event: &MouseDownEvent) -> bool {
     let m = event.modifiers;
     event.click_count < 2 && !m.platform && !m.control && !m.shift && !m.alt
@@ -300,7 +305,12 @@ fn title_element_with(c: &Chrome, tab: &Tab, active: bool, title: SharedString) 
             .into_any_element();
     }
     let color = row_look::title_color(c, active);
-    let marks = row_look::row_marks(c.state, tab);
+    let marks = row_look::shown_marks(
+        c.state,
+        tab,
+        active,
+        row_look::is_hovered(c.window.id.as_str(), tab.id.as_str()),
+    );
     let size = row_look::title_size(c);
     let height = c.points(if row_look::quiet(c) { 17. } else { 18. });
     let resettable = !matches!(&tab.pin, Some(pin) if pin.is_tile());
@@ -326,12 +336,7 @@ fn title_element_with(c: &Chrome, tab: &Tab, active: bool, title: SharedString) 
             },
         );
     }
-    let color = if marks.dim_title {
-        color.opacity(SLEEPING_TITLE_OPACITY)
-    } else {
-        color
-    };
-    fade_label(title, color, size)
+    fade_label(title, marks.title_ink(color), size)
         .weight(FontWeight::NORMAL)
         .line_height(height)
         .into_any_element()
@@ -356,13 +361,18 @@ fn icon_slot(c: &Chrome, tab: &Tab, active: bool, favicon: &Favicon) -> AnyEleme
 }
 
 fn icon_face(c: &Chrome, tab: &Tab, active: bool, favicon: &Favicon) -> AnyElement {
-    let marks = row_look::row_marks(c.state, tab);
+    let marks = row_look::shown_marks(
+        c.state,
+        tab,
+        active,
+        row_look::is_hovered(c.window.id.as_str(), tab.id.as_str()),
+    );
     let size = row_look::icon_size(c);
     let favicon = div()
         .flex_none()
         .relative()
         .when(marks.icon_dimmed(), |this| {
-            this.opacity(row_look::SLEEPING_ICON_OPACITY)
+            this.opacity(marks.icon_opacity())
         })
         .child(crate::media::tab_badges::with_badges(
             c,
@@ -914,7 +924,8 @@ pub fn tab_row(c: &Chrome, tab: &Arc<Tab>, depth: usize) -> AnyElement {
         .items_center()
         .gap(px(TITLE_GAP));
     let (fade, fading) = row_look::hover_fade(c.window.id.as_str(), tab.id.as_str());
-    let defer_pick = c.layout.peek.is_some() || holds_selection(c, &tab.id);
+    let defer_pick =
+        c.layout.peek.is_some() || holds_selection(c, &tab.id) || shows_another_split(c, &tab.id);
     let row = painted_with(
         row,
         c,
@@ -1338,12 +1349,8 @@ fn split_pane(
     } else {
         c.p.text_tab
     };
-    let dim_title = row_look::row_marks(c.state, tab).dim_title;
-    let ink = if dim_title {
-        ink.opacity(SLEEPING_TITLE_OPACITY)
-    } else {
-        ink
-    };
+    let marks = row_look::shown_marks(c.state, tab, current, hovered);
+    let ink = marks.title_ink(ink);
     let title = if c.renaming_tab(&tab.id) {
         div()
             .flex_1()
@@ -1369,6 +1376,7 @@ fn split_pane(
             .into_any_element()
     };
     let pressed = fill.pressed;
+    let defer_pick = c.layout.peek.is_some() || shows_another_split(c, &tab.id);
     let chip = div()
         .id(row_id("pane", tab.id.as_str()))
         .debug_selector({
@@ -1393,10 +1401,8 @@ fn split_pane(
                 row_look::set_hovered(&hover_key, &item, *hovered, redraw, window, cx)
             },
         ))
-        .on_mouse_down(MouseButton::Left, pick(c, tab, c.layout.peek.is_some()))
-        .when(c.layout.peek.is_some(), |row| {
-            row.on_click(pick_on_click(c, tab))
-        })
+        .on_mouse_down(MouseButton::Left, pick(c, tab, defer_pick))
+        .when(defer_pick, |row| row.on_click(pick_on_click(c, tab)))
         .on_mouse_up(MouseButton::Left, |_, _, _| {
             crate::press_telemetry::note_press_released()
         })
@@ -1407,6 +1413,9 @@ fn split_pane(
                 div()
                     .flex_none()
                     .mr(px(PANE_LABEL_GAP))
+                    .when(marks.icon_dimmed(), |this| {
+                        this.opacity(marks.icon_opacity())
+                    })
                     .child(render_favicon(&c.favicon(tab), icon_size, c.p)),
             )
         })
@@ -1815,7 +1824,8 @@ pub fn new_tab_row(c: &Chrome, at_list_end: bool) -> AnyElement {
         tokens.new_tab_icon
     };
     let show_tab_menu_button = c.state.settings.show_tab_menu_button;
-    let end_sidebar = c.layout.sidebar.map(|r| (r.x, r.w));
+    let end_sidebar = c.layout.sidebar.or(c.layout.peek).map(|r| (r.x, r.w));
+    let end_emit = c.emit.clone();
     let cross_window = c.window.id.clone();
     let land_window = c.window.id.clone();
     let land_emit = c.emit.clone();
@@ -1841,6 +1851,14 @@ pub fn new_tab_row(c: &Chrome, at_list_end: bool) -> AnyElement {
             drag::note_cross_move(&cross_window, event, window, cx);
             drag::note_sidebar(&end_key, end_sidebar);
             drag::point_moved(&end_key, event.event.position, window, cx);
+            drag::aim_edge(
+                &end_key,
+                &end_emit,
+                end_sidebar,
+                event.event.position,
+                window,
+                cx,
+            );
         })
         .on_drop(move |drag: &TabDrag, window, cx| drops.drop(drag, window, cx))
         .on_drop({
