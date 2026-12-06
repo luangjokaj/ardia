@@ -286,6 +286,8 @@ pub struct Bridge {
     pub strip_follow: crate::strip_follow::StripFollow,
     pub window_profiles: HashMap<WindowId, ProfileId>,
     pub applied: HashMap<TabId, Applied>,
+    pub default_page_zoom: HashMap<(EngineProfileId, u64), u64>,
+    pub followed_page_zoom: Option<u64>,
     pub icon_themes: HashMap<TabId, IconTheme>,
     pub icon_urls: HashMap<TabId, String>,
     pub favicon_pages: HashMap<TabId, String>,
@@ -444,7 +446,7 @@ pub struct AppCoordinator {
     #[cfg(not(target_os = "macos"))]
     sync_pickers: Mutex<HashMap<uuid::Uuid, SyncFolderReply>>,
     effects: Mutex<Vec<ShellEffect>>,
-    pub(crate) undone_closes: Mutex<Vec<ardia_state::actions::Reopened>>,
+    pub(crate) key_history: Mutex<crate::undo_reopen::KeyHistory>,
     jobs: Mutex<VecDeque<Job>>,
     pub(crate) feed: Arc<EngineFeed>,
     waker: Mutex<Option<Waker>>,
@@ -573,7 +575,7 @@ impl AppCoordinator {
             #[cfg(not(target_os = "macos"))]
             sync_pickers: Mutex::default(),
             effects: Mutex::new(Vec::new()),
-            undone_closes: Mutex::default(),
+            key_history: Mutex::default(),
             jobs: Mutex::new(VecDeque::new()),
             feed,
             waker: Mutex::new(None),
@@ -1349,6 +1351,7 @@ impl AppCoordinator {
         });
         crate::webkit::content_rules::start(self.config.data_dir.as_deref(), None);
         self.install_webkit_services();
+        crate::held_keys::install();
         crate::mouse_shortcuts::install(self.weak());
         crate::mouse_gestures::install(self.weak());
         crate::scroll_phase::install();
@@ -1598,7 +1601,11 @@ impl AppCoordinator {
             Action::PromoteLittleArdia { window } => Some(window.clone()),
             _ => None,
         };
+        let arranged = self.arrangement_before(&action);
         let outcome = self.store.dispatch(action)?;
+        if let Some(before) = arranged {
+            self.remember_move(before);
+        }
         if let Some(window) = promoting.as_ref() {
             crate::little_handoff::promoted(window);
         }
@@ -5189,6 +5196,10 @@ impl UiHost for AppCoordinator {
         })
     }
 
+    fn window_corner(&self, window: &gpui::Window) -> Option<ardia_ui::WindowCorner> {
+        crate::window_corner::corner(window)
+    }
+
     fn shows_mini_player(&self, tab_id: &TabId) -> bool {
         self.shows_mini_player_for(tab_id)
     }
@@ -6084,6 +6095,10 @@ impl UiHost for AppCoordinator {
         {
             self.bridge.lock().page_inert_wanted.remove(&window_id);
             crate::page_inert::forget(&window_id);
+            let handle = self.bridge.lock().gpui.get(&window_id).copied();
+            if let Some(handle) = handle {
+                crate::page_keys::forget(handle);
+            }
         }
         self.end_capture_in(&window_id);
         let removed = self.bridge.lock().gpui.remove(&window_id).is_some();

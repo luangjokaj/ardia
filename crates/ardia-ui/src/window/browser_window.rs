@@ -577,6 +577,7 @@ impl BrowserWindowView {
             .note_system_dark(crate::look::system_dark(window.appearance()));
         self.look
             .refresh(&self.state, self.window_id.as_str(), window.appearance());
+        self.sync_input_styles(cx);
         self.sync_key_appearance(window, cx);
         self.backdrop.aim(
             self.backdrop_spec(window, cx),
@@ -584,6 +585,47 @@ impl BrowserWindowView {
             crate::sidebar::motion_clock::now(),
         );
         cx.notify();
+    }
+
+    fn sync_input_styles(&mut self, cx: &mut Context<Self>) {
+        if self.panel.is_open() {
+            let style = crate::omnibox::view::field_style(&self.look, self.panel.variant);
+            self.panel
+                .input
+                .update(cx, |input, cx| input.set_style(style, cx));
+        }
+        let find_style = self.find_style();
+        self.find_input
+            .update(cx, |input, cx| input.set_style(find_style, cx));
+        self.replace_input
+            .update(cx, |input, cx| input.set_style(find_style, cx));
+        if let Some(target) = &self.ui.rename {
+            let style = self.rename_style(target);
+            self.rename_input
+                .update(cx, |input, cx| input.set_style(style, cx));
+        }
+    }
+
+    fn find_style(&self) -> InputStyle {
+        input_style(
+            &self.look,
+            FieldSurface::PopoverField,
+            crate::content::find_bar::find_font(),
+        )
+    }
+
+    fn rename_style(&self, target: &RenameTarget) -> InputStyle {
+        let on_window_surface = matches!(target, RenameTarget::Tab(tab)
+            if self.state.effective_layout(self.window_id.as_str()) == EffectiveLayout::TopStrip
+                && self.state.active_tab(self.window_id.as_str()).is_some_and(|active| &active.id == tab));
+        let look = if on_window_surface {
+            &self.look
+        } else {
+            self.look.ink()
+        };
+        let mut style = input_style(look, FieldSurface::Field, look.points(13.));
+        style.text = look.p.text;
+        style
     }
 
     pub(crate) fn dispatch(&mut self, action: Action, window: &mut Window, cx: &mut Context<Self>) {
@@ -843,6 +885,7 @@ impl BrowserWindowView {
             .look
             .refresh(&self.state, self.window_id.as_str(), window.appearance())
         {
+            self.sync_input_styles(cx);
             self.sync_key_appearance(window, cx);
             self.backdrop.aim(
                 self.backdrop_spec(window, cx),
@@ -2277,18 +2320,9 @@ impl BrowserWindowView {
                     self.find_tab = Some(tab.clone());
                     self.host.find_in_page(tab, query.clone(), true);
                 }
-                let replace_style = input_style(
-                    &self.look,
-                    FieldSurface::PopoverField,
-                    crate::content::find_bar::find_font(),
-                );
+                let style = self.find_style();
                 self.replace_input
-                    .update(cx, |input, cx| input.set_style(replace_style, cx));
-                let style = input_style(
-                    &self.look,
-                    FieldSurface::PopoverField,
-                    crate::content::find_bar::find_font(),
-                );
+                    .update(cx, |input, cx| input.set_style(style, cx));
                 self.find_input.update(cx, |input, cx| {
                     input.set_style(style, cx);
                     input.set_text(query, true, cx);
@@ -2417,16 +2451,7 @@ impl BrowserWindowView {
         let Some(current) = current else {
             return;
         };
-        let on_window_surface = matches!(&target, RenameTarget::Tab(tab)
-            if self.state.effective_layout(self.window_id.as_str()) == EffectiveLayout::TopStrip
-                && self.state.active_tab(self.window_id.as_str()).is_some_and(|active| &active.id == tab));
-        let look = if on_window_surface {
-            &self.look
-        } else {
-            self.look.ink()
-        };
-        let mut style = input_style(look, FieldSurface::Field, look.points(13.));
-        style.text = look.p.text;
+        let style = self.rename_style(&target);
         self.rename_input.update(cx, |input, cx| {
             input.set_style(style, cx);
             input.set_text(current, true, cx);
@@ -3715,6 +3740,7 @@ impl BrowserWindowView {
             .ui
             .sidebar_drag
             .unwrap_or_else(|| self.state.sidebar_width(Some(width)));
+        let corner = crate::window::layout::window_corner_in(self.host.window_corner(window));
         let computed = chrome_layout(LayoutInput {
             width,
             height,
@@ -3735,6 +3761,8 @@ impl BrowserWindowView {
             field_hidden: self.state.minimalism_in(id)
                 || ardia_theme::theme_look::hides("addressField")
                 || ardia_theme::theme_look::address_field_bottom(),
+            window_radius: corner.windowed,
+            window_edge_radius: corner.current,
         });
         self.layout = Some(computed);
         computed
@@ -4978,7 +5006,7 @@ impl BrowserWindowView {
             },
             cx,
         );
-        let control_platform = ardia_state::shortcuts::Platform::current();
+        let control_platform = crate::window::caption_buttons::platform();
         let (maximized, full_screen) = (window.is_maximized(), window.is_fullscreen());
         let peek_controls = layout
             .peek
@@ -5007,8 +5035,14 @@ impl BrowserWindowView {
         } else {
             Vec::new()
         };
+        let corner_captions = crate::window::caption_buttons::corner_captions(
+            &chrome,
+            control_platform,
+            maximized,
+            full_screen,
+        );
         let strip_peek_controls = if strip_peek {
-            crate::window::caption_buttons::window_controls_at(
+            crate::window::caption_buttons::strip_peek_window_controls(
                 &chrome,
                 tab_strip::peek_controls_first(),
                 control_platform,
@@ -5259,6 +5293,7 @@ impl BrowserWindowView {
                     strip_peek_controls,
                 ))
             })
+            .children(corner_captions)
             .when(downloads_open || downloads_appear > 0.0, |this| {
                 this.child(
                     deferred(downloads(&chrome, downloads_appear, downloads_press_away))

@@ -797,6 +797,8 @@ impl Shell {
             && let Ok(Some((native, content))) =
                 handle.update(cx, |_, window, _| app_window_surface(window))
         {
+            #[cfg(target_os = "windows")]
+            crate::page_keys::watch(native.0 as isize, handle, cx.to_async());
             self.coordinator.attach_app_window(&window, native, content);
         }
         let opening = (kind == WindowKind::LittleArdia).then(|| {
@@ -853,14 +855,7 @@ impl Shell {
     fn open_utility(&mut self, kind: UtilityWindowKind, cx: &mut App) {
         if let Some(handle) = self.utility.get(&kind).copied() {
             let background = self.coordinator.config().background;
-            let alive = handle
-                .update(cx, |_, window, _| {
-                    if !background {
-                        window.activate_window();
-                    }
-                })
-                .is_ok();
-            if alive {
+            if ardia_ui::bring_forward_utility(handle, !background, cx) {
                 return;
             }
             self.utility.remove(&kind);
@@ -1642,6 +1637,8 @@ fn app_window_surface(
         RawWindowHandle::Xlib(xlib) => xlib.window,
         #[cfg(target_os = "linux")]
         RawWindowHandle::Xcb(xcb) => u64::from(xcb.window.get()),
+        #[cfg(target_os = "linux")]
+        RawWindowHandle::Wayland(wayland) => wayland.surface.as_ptr() as usize as u64,
         _ => return None,
     };
     let size = window.viewport_size();
