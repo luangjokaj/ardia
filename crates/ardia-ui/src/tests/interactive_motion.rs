@@ -155,6 +155,21 @@ fn dock_slide_clips_the_native_page_without_resizing_it_each_frame(cx: &mut Test
                 })
                 .expect("open")
         };
+        let sidebar_edge_gap = |cx: &mut TestAppContext| {
+            browser
+                .handle
+                .update(cx, |_, window, _| {
+                    let scene = window.rendered_scene().flatten_groups();
+                    let page = scene.attached_native_views().next().expect("native page");
+                    let clip = page.content_mask.bounds;
+                    if side == SidebarSide::Left {
+                        (page.bounds.left() - clip.left()).0.abs()
+                    } else {
+                        (page.bounds.right() - clip.right()).0.abs()
+                    }
+                })
+                .expect("open")
+        };
         let toggle = |cx: &mut TestAppContext| {
             browser.act(
                 cx,
@@ -174,6 +189,10 @@ fn dock_slide_clips_the_native_page_without_resizing_it_each_frame(cx: &mut Test
             assert!(visible > last_visible);
             assert_eq!(width, expanded, "the outgoing slide changed its viewport");
             assert!(visible < width);
+            assert!(
+                sidebar_edge_gap(cx) < 1.0,
+                "the held page doesn't travel with the sidebar's edge"
+            );
             last_visible = visible;
         }
         let page = browser.bounds(cx, "page").expect("page clip");

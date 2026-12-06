@@ -4238,8 +4238,8 @@ impl BrowserWindowView {
                                 .top_0()
                                 .h_full()
                                 .w(width)
-                                .when(chrome.layout.trailing, |this| this.left_0())
-                                .when(!chrome.layout.trailing, |this| this.right_0())
+                                .when(chrome.layout.trailing, |this| this.right_0())
+                                .when(!chrome.layout.trailing, |this| this.left_0())
                                 .child(element),
                         )
                         .into_any_element()
