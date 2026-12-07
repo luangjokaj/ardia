@@ -360,11 +360,7 @@ pub fn developer_bar(c: &Chrome, tab: &Tab, width: f32) -> AnyElement {
         .h(px(HEIGHT))
         .when_some(ink.fill, |this, fill| this.bg(fill))
         .on_mouse_down(MouseButton::Left, |event, window, _| {
-            if event.click_count >= 2 {
-                window.titlebar_double_click();
-            } else {
-                crate::sidebar::header::move_window_natively(window);
-            }
+            crate::sidebar::header::titlebar_press(event, window)
         })
         .child(div().absolute().inset_0().bg(gpui::pattern_slash(
             ink.text.opacity(stripes),
@@ -446,6 +442,11 @@ pub fn developer_bar(c: &Chrome, tab: &Tab, width: f32) -> AnyElement {
                                 .truncate()
                                 .child(SharedString::from(without_user_info(&tab.url))),
                         ),
+                )
+                .when(
+                    crate::content::toolbar::incognito_cue_placement(c)
+                        == crate::content::toolbar::IncognitoCuePlacement::CustomBar,
+                    |this| this.child(crate::content::toolbar::inline_incognito_pill(c, ink)),
                 )
                 .child(button(
                     "link",

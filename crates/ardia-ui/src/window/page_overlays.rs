@@ -1288,14 +1288,9 @@ fn unresponsive_dialog(c: &Chrome, page: Rect, tab: &TabId) -> AnyElement {
         .items_center()
         .justify_center()
         .child(
-            div()
+            glass_panel("unresponsive-surface", p.glass, radius::sheet(), p)
                 .w(px(UNRESPONSIVE_WIDTH))
                 .p(px(space::XL))
-                .rounded(px(radius::sheet()))
-                .bg(p.popover_fill)
-                .border(px(HAIRLINE))
-                .border_color(p.popover_border)
-                .shadow(vec![shadow(p.shadow, 10.0, 48.0)])
                 .flex()
                 .flex_col()
                 .child(
@@ -1571,7 +1566,12 @@ fn control_pill(
 
 fn history_open_mode(event: &ClickEvent) -> OpenMode {
     let modifiers = event.modifiers();
-    open_mode_for(modifiers.platform, modifiers.shift, modifiers.alt, false)
+    open_mode_for(
+        crate::keybindings::primary_held(&modifiers),
+        modifiers.shift,
+        modifiers.alt,
+        false,
+    )
 }
 
 fn history_popover(c: &Chrome, menu: &HistoryMenu, fits: usize, left: f32, top: f32) -> AnyElement {
@@ -1646,7 +1646,7 @@ fn history_popover(c: &Chrome, menu: &HistoryMenu, fits: usize, left: f32, top: 
                             Msg::PaneOverlay(PaneOverlayMsg::PickHistory {
                                 index,
                                 mode: open_mode_for(
-                                    modifiers.platform,
+                                    crate::keybindings::primary_held(&modifiers),
                                     modifiers.shift,
                                     modifiers.alt,
                                     true,
@@ -1681,7 +1681,7 @@ fn history_popover(c: &Chrome, menu: &HistoryMenu, fits: usize, left: f32, top: 
         .top(px(top))
         .child(crate::primitives::appear::rise(
             "history-menu-in",
-            popover("history-menu", false, HISTORY_MENU_WIDTH, &p)
+            popover("history-menu", p.glass, HISTORY_MENU_WIDTH, &p)
                 .debug_selector(|| "history-menu".into())
                 .children(rows)
                 .child(separator(&p))

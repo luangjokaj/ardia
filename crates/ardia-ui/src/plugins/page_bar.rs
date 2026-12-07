@@ -319,11 +319,7 @@ pub fn page_bar(c: &Chrome, tab: &Tab, bar: &PageBarMatch, width: f32) -> AnyEle
         .overflow_hidden()
         .when_some(ink.fill, |this, fill| this.bg(fill))
         .on_mouse_down(MouseButton::Left, |event, window, _| {
-            if event.click_count >= 2 {
-                window.titlebar_double_click();
-            } else {
-                crate::sidebar::header::move_window_natively(window);
-            }
+            crate::sidebar::header::titlebar_press(event, window)
         })
         .child(stripes(light_ink))
         .child(
@@ -343,6 +339,11 @@ pub fn page_bar(c: &Chrome, tab: &Tab, bar: &PageBarMatch, width: f32) -> AnyEle
                     this.child(buttons_row(c, tab, &leading, ink, None))
                 })
                 .child(label)
+                .when(
+                    crate::content::toolbar::incognito_cue_placement(c)
+                        == crate::content::toolbar::IncognitoCuePlacement::CustomBar,
+                    |this| this.child(crate::content::toolbar::inline_incognito_pill(c, ink)),
+                )
                 .child(
                     div()
                         .debug_selector(|| "plugin-page-bar-trailing".into())

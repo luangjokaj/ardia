@@ -165,6 +165,7 @@ using linux_app::AppPhase;
 using linux_app::AsksAppForPageShortcut;
 using linux_app::AttachedWindows;
 using linux_app::CheckedInt;
+using linux_app::ClearX11WindowShape;
 using linux_app::CreateLinuxHostedFrameView;
 using linux_app::DeviceScaleForBrowser;
 using linux_app::FocusedX11Window;
@@ -936,6 +937,7 @@ class LinuxAppHost : public BrowserCollectionObserver,
       hooks.after_dispatch = &LinuxAppHost::OnWaylandDispatched;
       hooks.page_focused = &LinuxAppHost::OnWaylandPageFocused;
       hooks.page_gone = &LinuxAppHost::OnWaylandPageGone;
+      hooks.page_committed = &LinuxAppHost::OnWaylandPageCommitted;
       InstallWaylandHooks(hooks);
     }
 
@@ -1060,6 +1062,19 @@ class LinuxAppHost : public BrowserCollectionObserver,
 
   static void OnWaylandPageGone(void* page_surface) {
     TheHost().NotePage(page_surface, true);
+  }
+
+  static void OnWaylandPageCommitted(void* page_surface, uint64_t seq) {
+    TheHost().NotePageCommitted(page_surface, seq);
+  }
+
+  void NotePageCommitted(void* page_surface, uint64_t seq) {
+    if (!TheLifecycle().OnUiThread() || library_stopped_) {
+      return;
+    }
+    page_notices_.PushCommitted(
+        static_cast<uint64_t>(reinterpret_cast<uintptr_t>(page_surface)), seq);
+    DeliverPageNotice();
   }
 
   void NotePage(void* page_surface, bool gone) {
@@ -1424,6 +1439,9 @@ class LinuxAppHost : public BrowserCollectionObserver,
       default:
         return false;
     }
+    if (event.GetModifiers() & blink::WebInputEvent::kAltGrKey) {
+      return false;
+    }
     Browser* browser = BrowserOf(contents);
     auto hosted = browser ? hosted_.find(browser) : hosted_.end();
     if (hosted == hosted_.end()) {
@@ -1522,17 +1540,20 @@ class LinuxAppHost : public BrowserCollectionObserver,
         !event_sink_ || !ardia::LinuxOpenUrlsPending()) {
       return;
     }
+    const bool window_requested = ardia::TakeLinuxWindowRequest();
     base::ListValue urls;
     for (std::string& url : ardia::TakeLinuxOpenUrls()) {
       urls.Append(std::move(url));
     }
-    if (urls.empty()) {
-      return;
+    if (!urls.empty()) {
+      base::DictValue payload;
+      payload.Set("event", "openUrls");
+      payload.Set("urls", std::move(urls));
+      Emit("bridge", std::move(payload));
     }
-    base::DictValue payload;
-    payload.Set("event", "openUrls");
-    payload.Set("urls", std::move(urls));
-    Emit("bridge", std::move(payload));
+    if (window_requested) {
+      Emit("bridge", base::DictValue().Set("event", "openWindow"));
+    }
   }
 
   void TabDestroyed(AppTabObserver* observer) {
@@ -1556,6 +1577,7 @@ class LinuxAppHost : public BrowserCollectionObserver,
     bool shaped = false;
     uint64_t placement_window = 0;
     std::optional<PagePlacement> placement;
+    uint64_t placement_seq = 0;
     uint64_t focus_generation = 0;
   };
 
@@ -1785,13 +1807,19 @@ class LinuxAppHost : public BrowserCollectionObserver,
     base::DictValue will_shut_down;
     will_shut_down.Set("event", "willShutDown");
     Emit("bridge", std::move(will_shut_down));
-    keep_alive_.reset();
     ChromeDevToolsManagerDelegate::AllowBrowserToClose();
-    if (ui_task_runner_) {
-      ui_task_runner_->PostTask(
-          FROM_HERE, base::BindOnce(&chrome::CloseAllBrowsersAndQuit));
+    if (!ui_task_runner_) {
+      keep_alive_.reset();
+      return;
     }
+    ui_task_runner_->PostTask(
+        FROM_HERE, base::BindOnce(&LinuxAppHost::ReleaseKeepAliveForQuit,
+                                  weak_factory_.GetWeakPtr()));
+    ui_task_runner_->PostTask(
+        FROM_HERE, base::BindOnce(&chrome::CloseAllBrowsersAndQuit));
   }
+
+  void ReleaseKeepAliveForQuit() { keep_alive_.reset(); }
 
   void RunEngineServiceCall(std::string name,
                             bool off_the_record,
@@ -2020,6 +2048,7 @@ class LinuxAppHost : public BrowserCollectionObserver,
     }
     if (!shape) {
       widget->SetShape(nullptr);
+      ClearX11WindowShape(X11WindowOf(browser));
       hosted.shaped = false;
       return;
     }
@@ -2478,6 +2507,8 @@ class LinuxAppHost : public BrowserCollectionObserver,
     HostedBrowser& hosted = found->second;
     hosted.placement_window = window_handle;
     hosted.placement = placement;
+    hosted.placement_seq =
+        ParseDecimalUint64(StringArg(args, "seq")).value_or(0);
     if (!WaylandPageAttachedTo(browser, window_handle)) {
       return ErrorDict("the page is not attached to this window yet");
     }
@@ -2499,7 +2530,7 @@ class LinuxAppHost : public BrowserCollectionObserver,
         gfx::Rect(anchor_x, anchor_y, placement.width, placement.height),
         gfx::Rect(placement.clip_x, placement.clip_y, placement.clip_width,
                   placement.clip_height),
-        DeviceScaleForBrowser(browser));
+        DeviceScaleForBrowser(browser), hosted.placement_seq);
   }
 
   std::string KeyboardPage(uint64_t window_handle = 0) const {
