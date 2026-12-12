@@ -7,6 +7,7 @@ app="${1:?$usage}"
 arch="$(mac_arch)" || exit 1
 
 echo "==> Launch check"
+node "$root/scripts/release/gpui-premain-dylibs.mjs" "$app" || die "the app's executable loads a library from outside the OS before main(), which stalls a cold launch (scripts/release/gpui-premain-dylibs.mjs)"
 host_arch="${LAUNCH_CHECK_HOST_ARCH:-$(uname -m)}"
 if [ "$arch" = x86_64 ] && [ "$host_arch" != x86_64 ]; then
   executable="$app/Contents/MacOS/$(plutil -extract CFBundleExecutable raw "$app/Contents/Info.plist" 2>/dev/null || echo Ardia)"
@@ -26,6 +27,7 @@ import { pathToFileURL } from "node:url";
 const { attach } = await import(pathToFileURL(process.argv[1]).href);
 try { await attach(process.argv[2]).quit({ graceful: false }); } catch {}
 ' "$root/scripts/lib/instance.mjs" "$check_data" >/dev/null 2>&1 || true
+  ardia_ls_forget "$app"
   rm -rf "$check_data"
 }
 trap cleanup EXIT

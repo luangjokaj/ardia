@@ -13,7 +13,7 @@ use gpui::{
     TestAppContext, VisualTestContext, Window, WindowHandle, point, px,
 };
 
-use super::support::chord;
+use super::support::{SteppedClock, chord};
 use crate::host::{DownloadSettings, OfficialPlugin, OfficialPluginState};
 use crate::host_data::{
     HostTopics, ImportBrowser, ImportBrowserProfile, ImportProgress, ImportStage, StageState,
@@ -35,19 +35,6 @@ use crate::{
     OpenWindowTarget, UiHost, bind_global_keybindings, keybindings, open_import_window,
     open_little_ardia_window, open_onboarding_window, open_settings_window,
 };
-
-struct ClockGuard;
-
-impl Drop for ClockGuard {
-    fn drop(&mut self) {
-        motion_clock::run_freely();
-    }
-}
-
-fn stepped_clock() -> ClockGuard {
-    motion_clock::step_by_hand();
-    ClockGuard
-}
 
 struct Win<'a, V: 'static> {
     host: Arc<MockUiHost>,
@@ -575,6 +562,44 @@ fn sidebar_text_size_slider_keys_and_menu_resize_the_sidebar_live(cx: &mut TestA
     assert!(!s.has("sidebar-text-size-reset"));
 }
 
+#[gpui::test]
+fn dragging_the_sidebar_text_size_slider_keeps_it_under_the_pointer(cx: &mut TestAppContext) {
+    let mut s = Win::settings_on(cx, "settings-pane:Appearance");
+    s.reveal("appearance.sidebarTextSize");
+    let resting = s.bounds("slider:sidebarTextSize").expect("slider");
+    let track_left = resting.left() + px(7.);
+    let track_width = resting.size.width - px(14.);
+    let at = |points: u8| {
+        let fraction = f32::from(points - 11) / 9.0;
+        point(track_left + track_width * fraction, resting.center().y)
+    };
+    let mut v = VisualTestContext::from_window(s.handle.into(), s.cx);
+    v.simulate_mouse_down(at(13), MouseButton::Left, Modifiers::none());
+    v.simulate_mouse_move(
+        at(13) + point(px(3.), px(0.)),
+        Some(MouseButton::Left),
+        Modifiers::none(),
+    );
+    v.run_until_parked();
+    let mut seen = Vec::new();
+    for points in (13..=20).chain((11..=19).rev()) {
+        for _ in 0..3 {
+            v.simulate_mouse_move(at(points), Some(MouseButton::Left), Modifiers::none());
+            v.run_until_parked();
+            let shown = s.host.store().snapshot().settings.sidebar_text_size.pt();
+            let slider = v.debug_bounds("slider:sidebarTextSize").expect("slider");
+            seen.push((points, shown, slider == resting));
+        }
+    }
+    v.simulate_mouse_up(at(11), MouseButton::Left, Modifiers::none());
+    v.run_until_parked();
+    let wanted: Vec<_> = seen
+        .iter()
+        .map(|&(points, _, _)| (points, points, true))
+        .collect();
+    assert_eq!(seen, wanted);
+}
+
 struct DrawnAs;
 
 impl DrawnAs {
@@ -1023,7 +1048,7 @@ fn onboarding_intro_privacy_and_theme_fade_work_end_to_end(cx: &mut TestAppConte
     });
     assert_eq!(state, (1, true, None));
 
-    let _clock = stepped_clock();
+    let _clock = SteppedClock::start();
     motion_clock::advance(Duration::from_secs(10));
     let mut o = Win::onboarding(cx, |_| {});
     let probe = |o: &mut Win<'_, OnboardingWindowView>| {
@@ -1040,7 +1065,7 @@ fn onboarding_intro_privacy_and_theme_fade_work_end_to_end(cx: &mut TestAppConte
 
 #[gpui::test]
 fn the_plugins_step_installs_the_picked_plugins_then_continues(cx: &mut TestAppContext) {
-    let _clock = stepped_clock();
+    let _clock = SteppedClock::start();
     let cli = official_cli("Drive Ardia from your terminal or an agent.", Some("0.7.0"));
     let mut o = Win::onboarding(cx, |h| {
         h.set_official_plugins(Some(cli), Some("offline".into()))
@@ -1069,7 +1094,7 @@ fn the_plugins_step_installs_the_picked_plugins_then_continues(cx: &mut TestAppC
 
 #[gpui::test]
 fn onboarding_at_outro_does_not_requery_official_plugins_on_every_redraw(cx: &mut TestAppContext) {
-    let _clock = stepped_clock();
+    let _clock = SteppedClock::start();
     let mut cli = official_cli("Drive Ardia from your terminal or an agent.", Some("0.8.0"));
     cli[0].state = crate::host::OfficialPluginState::Installed;
     let mut o = Win::onboarding(cx, |h| h.set_official_plugins(Some(cli), None));
@@ -1115,8 +1140,12 @@ fn onboarding_imports_watch_only_their_own_run_and_keep_completed_results(cx: &m
     let init = o.read(|v| (v.importing, v.this_import().is_some()));
     assert_eq!(init, (Some(Source::Safari), false));
     let pref =
-        o.cx.update(|cx| cx.try_global::<PreferredSource>().map(|p| p.0.clone()));
-    assert_eq!(pref.as_deref(), Some("safari"));
+        o.cx.update(|cx| cx.try_global::<PreferredSource>().cloned());
+    let wanted = PreferredSource {
+        id: "safari".to_owned(),
+        name: "Safari".to_owned(),
+    };
+    assert_eq!(pref, Some(wanted));
     o.app_update(|cx| cx.set_global(ImportWindowOpen(false)));
     assert_eq!(o.read(|v| v.importing), None);
 
