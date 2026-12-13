@@ -14,6 +14,7 @@ use ardia_state::TabId;
 use ardia_state::windows::Popover;
 use gpui::{Context, Task, Window};
 
+use crate::HostCommand;
 use crate::msg::Msg;
 use crate::sidebar::motion_clock;
 use crate::window::browser_window::BrowserWindowView;
@@ -76,6 +77,7 @@ pub fn page_surface_left(anchor: PageAnchor, surface: PageSurface, pane: f32, wi
 #[derive(Default)]
 pub struct SiteUi {
     expanded: RefCell<Option<(TabId, Expanded)>>,
+    controls_scroll: gpui::ScrollHandle,
     pub chosen_username: Option<(String, String)>,
     pub external_always: Option<(String, bool)>,
     pub device_selected: Option<(i32, usize)>,
@@ -231,7 +233,7 @@ impl SiteUi {
                     SiteAnswer::EngineOffer { .. } => self.offer_remember = false,
                     _ => {}
                 }
-                host.site_answer(tab, answer);
+                host.send(HostCommand::SiteAnswer(tab, answer));
             }
             SiteMsg::Guarded { key, then } => {
                 if self.input_allowed(&key, motion_clock::now()) {
@@ -357,7 +359,7 @@ impl BrowserWindowView {
             SiteAnswer::Popups(_) => self.close_site_popover(&Popover::BlockedPopups, window, cx),
             _ => {}
         }
-        self.host.site_answer(tab, answer);
+        self.host.send(HostCommand::SiteAnswer(tab, answer));
     }
 
     fn close_site_popover(

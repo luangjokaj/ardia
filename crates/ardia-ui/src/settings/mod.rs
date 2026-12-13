@@ -14,6 +14,7 @@ pub mod mini_window;
 pub mod panes;
 pub mod profiles;
 pub mod rows;
+mod search_field;
 pub mod section_telemetry;
 pub mod strip_mode_previews;
 pub mod subpages;
@@ -28,7 +29,7 @@ use std::sync::Arc;
 use crate::scale::px;
 use crate::sidebar::motion_clock;
 use ardia_state::ctrl_tab_keys::{SWITCHER_BACKWARD, SWITCHER_FORWARD};
-use ardia_state::shortcuts::{Key, Modifiers, Shortcut};
+use ardia_state::shortcuts::{Key, Modifiers, Platform, Shortcut};
 use ardia_state::{Action, BrowserState, Interest, Topics};
 use ardia_theme::layout::lights;
 use gpui::{
@@ -41,7 +42,7 @@ use crate::host_data::{HostLink, HostTopics, SyncStatus};
 use crate::keybindings::{self, Dismiss, RunCommand, RunReservedCommand};
 use crate::look::{Look, ui_font};
 use crate::msg::{Emit, Msg};
-use crate::primitives::controls::{IconButton, field_box};
+use crate::primitives::controls::IconButton;
 use crate::primitives::icons::{Icon, icon};
 use crate::primitives::text_input::{InputEvent, InputStyle, TextInput};
 use crate::settings::rows::Pane;
@@ -204,6 +205,7 @@ impl SiteSheet {
 
 pub struct SettingsWindowView {
     pub(crate) host: Arc<dyn UiHost>,
+    pub(crate) asked_decorations: gpui::WindowDecorations,
     pub(crate) state: Arc<BrowserState>,
     pub(crate) look: Look,
     app_appearance: Option<ardia_state::settings::Appearance>,
@@ -289,7 +291,7 @@ impl Focusable for SettingsWindowView {
 
 impl SettingsWindowView {
     pub fn new(host: Arc<dyn UiHost>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let state = host.store().snapshot();
+        let state = crate::store_link::utility_snapshot(host.store());
         crate::scale::sync(&state, cx);
         crate::look::note_window_glass(window);
         let look = Look::new(&state, "", window.appearance());
@@ -396,7 +398,7 @@ impl SettingsWindowView {
         );
         let host_link = HostLink::new(
             host.host_signal(),
-            HostTopics::SYNC | HostTopics::PLUGINS | HostTopics::PEOPLE,
+            HostTopics::SYNC | HostTopics::PLUGINS | HostTopics::PEOPLE | HostTopics::UPDATES,
             window,
             cx,
             Self::on_host_data,
@@ -405,6 +407,9 @@ impl SettingsWindowView {
         let sync_status = host.sync_status();
         let mut view = SettingsWindowView {
             emit: Emit::new(cx.weak_entity(), Self::handle),
+            asked_decorations: crate::window::client_frame::wanted_decorations(
+                state.settings.window_buttons,
+            ),
             host,
             state,
             look,
@@ -1052,7 +1057,7 @@ impl SettingsWindowView {
 
     fn sync(&mut self, topics: Topics, window: &mut Window, cx: &mut Context<Self>) {
         let shown_before = panes::selected_profile(self);
-        self.state = self.host.store().snapshot();
+        self.state = crate::store_link::utility_snapshot(self.host.store());
         crate::settings::general_subpages::follow_filters_profile(self, cx);
         if topics.intersects(Topics::FOCUS)
             && shown_before.is_some()
@@ -1062,6 +1067,11 @@ impl SettingsWindowView {
         }
         self.system.top_tabs = Some(self.shows_top_tabs());
         crate::scale::sync(&self.state, cx);
+        crate::window::client_frame::follow_decorations(
+            self.state.settings.window_buttons,
+            &mut self.asked_decorations,
+            window,
+        );
         self.sync_app_appearance(cx);
         if self.look.refresh(&self.state, "", window.appearance()) {
             self.sync_input_styles(cx);
@@ -1586,8 +1596,7 @@ impl SettingsWindowView {
             InputEvent::Changed { .. } => {
                 self.shortcut_query = input.read(cx).text().to_owned();
                 let typed_keys =
-                    ardia_state::shortcuts::Shortcut::parse_glyphs(self.shortcut_query.trim())
-                        .is_some();
+                    Shortcut::parse_search(&self.shortcut_query, Platform::current()).is_some();
                 if typed_keys {
                     let empty = panes::shortcut_entries(self).is_empty();
                     count_when_settled(self, cx, "shortcuts_key_searches_typed", empty);
@@ -1723,7 +1732,7 @@ impl SettingsWindowView {
                     });
                     view.recording = None;
                     view.interceptor = None;
-                    view.state = view.host.store().snapshot();
+                    view.state = crate::store_link::utility_snapshot(view.host.store());
                     if let Some(before) = before
                         && before != view.hide_tabs_keys_here(&id).flatten()
                     {
@@ -2012,7 +2021,7 @@ impl SettingsWindowView {
             }
             "settings:showPluginsFolder" => {
                 if let Some(folder) = self.host.plugin_folder() {
-                    self.host.reveal_path(folder);
+                    self.host.send(crate::HostCommand::RevealPath(folder));
                 }
             }
             other if other.starts_with("settings:pluginOff:") => {
@@ -2349,10 +2358,10 @@ impl SettingsWindowView {
                         .text_size(px(crate::primitives::tokens::type_size::caption()))
                         .text_color(p.text_secondary)
                         .child(
-                            match ardia_state::shortcuts::Shortcut::parse_glyphs(self.query.trim()) {
+                            match Shortcut::parse_search(&self.query, Platform::current()) {
                                 Some(combo) => crate::i18n::tf(
                                     "No command or setting uses {keys}.",
-                                    &[("keys", &combo.format(ardia_state::shortcuts::Platform::current()))],
+                                    &[("keys", &combo.format(Platform::current()))],
                                 ),
                                 None => crate::i18n::tf(
                                     "Nothing matches \u{201c}{query}\u{201d}. Try a setting's name or a shorter word, like \u{201c}dark\u{201d} or \u{201c}downloads\u{201d}.",
@@ -2549,8 +2558,7 @@ impl SettingsWindowView {
             .into_any_element()
     }
 
-    fn nav(&self) -> AnyElement {
-        let p = self.look.p;
+    fn nav(&self, window: &Window, cx: &Context<Self>) -> AnyElement {
         let searching = !self.query.trim().is_empty();
         div()
             .id("settings-nav")
@@ -2561,14 +2569,10 @@ impl SettingsWindowView {
             .flex()
             .flex_col()
             .child(
-                div().px(px(10.)).mb(px(10.)).child(
-                    field_box(&p)
-                        .id("settings-search")
-                        .debug_selector(|| "settings-search".into())
-                        .gap(px(6.))
-                        .child(icon(Icon::Search, 11., p.text_tertiary))
-                        .child(div().flex_1().min_w_0().child(self.search.clone())),
-                ),
+                div()
+                    .px(px(10.))
+                    .mb(px(10.))
+                    .child(self.search_field(window, cx)),
             )
             .child(if searching {
                 self.results()
@@ -2699,6 +2703,7 @@ impl SettingsWindowView {
             .flex()
             .font_family(ui_font())
             .text_color(p.text)
+            .on_key_down(cx.listener(Self::focus_search_on_slash))
             .on_key_down(cx.listener(Self::tab_through))
             .on_action(cx.listener(Self::on_run_command))
             .on_action(cx.listener(Self::on_reserved_command))
@@ -2727,7 +2732,7 @@ impl SettingsWindowView {
                         crate::sidebar::header::titlebar_press(event, window)
                     }),
             )
-            .child(self.nav())
+            .child(self.nav(window, cx))
             .child(
                 div()
                     .flex_none()
@@ -2789,6 +2794,7 @@ impl SettingsWindowView {
             .children(subpages::sheet(self, cx))
             .children(sync_sheets::sheet(self, cx))
             .child(self.people.clone())
+            .children(crate::window::client_frame::resize_edges(window))
     }
 }
 

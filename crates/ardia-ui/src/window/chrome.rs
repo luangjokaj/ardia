@@ -20,6 +20,7 @@ use crate::window::layout::ChromeLayout;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ChromeUi {
+    pub live_feed: Option<Arc<crate::sidebar::live_folders::LiveFeed>>,
     pub menu: Option<(MenuTarget, Point<Pixels>)>,
     pub rename: Option<RenameTarget>,
     pub url_hover: bool,
@@ -37,6 +38,14 @@ pub struct ChromeUi {
     pub snapshot_epoch: (u64, u64),
     pub a11y_active: bool,
     pub middle_tab: Option<TabId>,
+    pub address_press: crate::sidebar::header::PressToDrag,
+}
+
+impl ChromeUi {
+    pub fn with_scale(mut self, window: &Window) -> Self {
+        self.scale_bits = window.scale_factor().to_bits();
+        self
+    }
 }
 
 pub struct Chrome<'a> {

@@ -10,7 +10,7 @@ use gpui::{Context, Window};
 use std::sync::Arc;
 
 use crate::content::nav_buttons::back_msgs;
-use crate::host::{DevToolsPanel, PageCommand, UtilityWindowKind};
+use crate::host::{DevToolsPanel, HostCommand, PageCommand, UtilityWindowKind};
 use crate::msg::{FindMsg, Msg, RenameTarget};
 use crate::pages::{OpenPlan, PageKind, plan_open};
 use crate::popovers::menu_items::link_text;
@@ -225,27 +225,26 @@ impl BrowserWindowView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let selected: Vec<Arc<Tab>> = self
+        if !markdown && let Some(toast) = self.panel.copy_highlighted_url(cx) {
+            self.push_toast(toast, window, cx);
+            return;
+        }
+        let selected: Vec<&Tab> = self
             .selected_tabs()
             .iter()
-            .filter_map(|id| self.state.tab(id.as_str()).cloned())
+            .filter_map(|id| self.state.tab(id.as_str()).map(Arc::as_ref))
             .filter(|t| !t.url.is_empty())
             .collect();
         let peek_shown = self.state.shown_peek(self.window_id.as_str()).is_some();
         if selected.len() > 1 && !peek_shown {
-            let refs: Vec<&Tab> = selected.iter().map(|t| t.as_ref()).collect();
-            if let Some(text) = link_text(&refs, markdown) {
+            if let Some(text) = link_text(&selected, markdown) {
                 ardia_telemetry::counts::count("url_copies");
                 ardia_telemetry::counts::count("url_copies_of_selected_tabs");
                 cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
-                self.push_toast(
-                    crate::popovers::toast::copied(
-                        format!("Copied {} Links", refs.len()),
-                        crate::sidebar::motion_clock::now_ms(),
-                    ),
-                    window,
-                    cx,
-                );
+                let count = selected.len().to_string();
+                let message = crate::i18n::tf("Copied {count} Links", &[("count", &count)]);
+                let toast = crate::popovers::toast::copied(message, motion_clock::now_ms());
+                self.push_toast(toast, window, cx);
             }
             return;
         }
@@ -620,7 +619,11 @@ impl BrowserWindowView {
             cx,
         );
         if fresh && !query.is_empty() {
-            self.host.find_in_page(tab, query, true);
+            self.host.send(HostCommand::FindInPage {
+                tab,
+                query,
+                forward: true,
+            });
         }
     }
 
@@ -659,7 +662,7 @@ impl BrowserWindowView {
                 crate::omnibox::organize::Run::Menu(entries) => {
                     if !entries.is_empty() {
                         crate::popovers::context_menu::show_native(
-                            &self.host, &self.emit, &entries, window, cx,
+                            &self.host, &self.emit, None, &entries, window, cx,
                         );
                     }
                 }
@@ -1048,7 +1051,7 @@ impl BrowserWindowView {
             Command::ViewSource => {
                 if let Some(page) = active.as_ref().filter(|t| is_web_page(&t.url)) {
                     self.host
-                        .page_command(page.id.clone(), PageCommand::ViewSource);
+                        .send(HostCommand::Page(page.id.clone(), PageCommand::ViewSource));
                 }
             }
             Command::NextTab => self.dispatch(
@@ -1541,7 +1544,7 @@ impl BrowserWindowView {
             Command::OpenFile if self.state.shown_peek(window_id.as_str()).is_some() => {
                 self.dispatch(Action::PromotePeek { window: window_id }, window, cx)
             }
-            Command::OpenFile => self.host.open_file(window_id),
+            Command::OpenFile => self.host.send(HostCommand::OpenFile(window_id)),
             Command::Print | Command::SavePage | Command::PrintWithSystemDialog => {
                 let page_command = match command {
                     Command::Print => PageCommand::Print,
@@ -1549,7 +1552,7 @@ impl BrowserWindowView {
                     _ => PageCommand::PrintWithSystemDialog,
                 };
                 if let Some(tab) = tab {
-                    self.host.page_command(tab, page_command);
+                    self.host.send(HostCommand::Page(tab, page_command));
                 }
             }
             Command::InstallPageAsApp => {
@@ -1558,7 +1561,8 @@ impl BrowserWindowView {
                     .filter(|tab| self.state.tab(tab.as_str()).is_some())
                     .or(tab)
                 {
-                    self.host.page_command(tab, PageCommand::InstallPageAsApp);
+                    self.host
+                        .send(HostCommand::Page(tab, PageCommand::InstallPageAsApp));
                 }
             }
             Command::OpenInApp => {
@@ -1568,12 +1572,13 @@ impl BrowserWindowView {
                     None => tab,
                 };
                 if let Some(tab) = target {
-                    self.host.page_command(tab, PageCommand::OpenInApp);
+                    self.host
+                        .send(HostCommand::Page(tab, PageCommand::OpenInApp));
                 }
             }
             Command::ToggleReader => {
                 if let Some(tab) = tab {
-                    self.host.toggle_reader(tab);
+                    self.host.send(HostCommand::ToggleReader(tab));
                 }
             }
             Command::ToggleAdaptiveDarkModeForSite => {
@@ -1601,7 +1606,8 @@ impl BrowserWindowView {
             Command::JumpToSelection => {
                 if let Some(page) = active.as_ref().filter(|t| !t.url.is_empty()) {
                     ardia_telemetry::counts::count("jump_to_selection_runs");
-                    self.host.jump_to_selection(page.id.clone());
+                    self.host
+                        .send(HostCommand::JumpToSelection(page.id.clone()));
                 }
             }
             Command::MoveTabToWindow => {

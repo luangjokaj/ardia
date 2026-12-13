@@ -8,28 +8,21 @@ import { syncRowSubtitle } from "../../state/sync/syncRules";
 import { duration, font, settingsLayout, settingsTint, space, Symbol, useDesign, useTheme, useWarningInk, Press } from "../ui";
 import { BarButton, Group, IconTile, NavRow, SettingsPage } from "./SettingsKit";
 import { SettingsPaneList } from "./SettingsPanes";
-import { usePasswordsOffered } from "../../state/settings/passwords";
 
 export function SettingsRoot({ sidebar = false, selected = null }: { sidebar?: boolean; selected?: SettingsCategory | null }) {
   const stacks = useWindowDimensions().fontScale >= settingsLayout.accessibilityFontScale;
   const material = useDesign() === "material";
-  const passwords = usePasswordsOffered();
   const openCategory = (page: SettingsCategory) => sidebar ? selectSettingsCategory(page) : pushSettings({ page });
   return (
     <SettingsPage
       title={destinationWords.settings}
       mediumAppBar={material && !sidebar}
       onClose={material ? requestCloseSettings : undefined}
-      trailing={material ? undefined : <BarButton title={dismissWords.done} emphasized onPress={requestCloseSettings} />}
+      trailing={material ? undefined : <BarButton title={dismissWords.done} plain emphasized onPress={requestCloseSettings} />}
     >
       {syncOffered() ? (
         <Group>
           {material ? <MaterialSyncRow selected={sidebar ? selected === "sync" : undefined} onPress={() => openCategory("sync")} /> : <SyncCard stacks={stacks} selected={sidebar ? selected === "sync" : undefined} onPress={() => openCategory("sync")} />}
-        </Group>
-      ) : null}
-      {passwords ? (
-        <Group>
-          <NavRow title="Passwords" icon="lockFill" tint={settingsTint.green} chevron={!sidebar} selected={sidebar ? selected === "passwords" : undefined} onPress={() => openCategory("passwords")} />
         </Group>
       ) : null}
       <SettingsPaneList sidebar={sidebar} selected={selected} onSelect={openCategory} />

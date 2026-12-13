@@ -33,8 +33,8 @@ export { barCenterFromBottom, barHeight, deckCenterFromBottom } from "./barGeome
 export { CodeCamera } from "./CodeCamera";
 export { Favicon } from "./Favicon";
 export { LoadingLine, type LoadWatch } from "./LoadingLine";
-export { LoadWash, loadingLineIsNative, materialWashTint, useWashTint, type LoadLook, type LoadWashValues, type WashTint } from "./LoadWash";
-export { barReturnMotion, deckChromeMotion, departBezier, duration, easeOutBezier, fadeMotion, menuMotion, motionAliases, motionTokens, reducedFade, snapSpring, travelOrFade, iPhoneOr, moveTo, pageMenuMotion, scanMotion, trayLandingDelayMs, settingsMotion, spring, stageMotion, startMotion, tabsCurve, tabsMotion, toastMotion, trayMotion } from "./motion";
+export { LoadWash, materialWashTint, useWashTint, type LoadWashValues, type WashTint } from "./LoadWash";
+export { barReturnMotion, deckChromeMotion, departBezier, duration, easeOutBezier, fadeMotion, menuMotion, motionAliases, motionTokens, reducedFade, snapSpring, travelOrFade, iPhoneOr, moveTo, pageMenuMotion, scanMotion, trayLandingDelayMs, settingsMotion, spaceMotion, spring, stageMotion, startMotion, tabsCurve, tabsMotion, toastMotion, trayMotion } from "./motion";
 export { ConfirmDialog, Dialog, showActionSheet, type Confirmation, type DialogButton } from "./Dialog";
 export { FloatingMenu, Menu, menuExitMs, MenuFloorProvider, MenuFrostProvider, pointPlacer, type MenuPlacer, onDrawnMenuActionChosen, onDrawnMenuOpened, type MenuAction, type MenuItem, type MenuSubmenu } from "./Menu";
 export { ActionSheet, ConfirmSheet, type SheetAction } from "./ActionSheet";

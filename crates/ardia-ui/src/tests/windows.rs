@@ -13,7 +13,7 @@ use gpui::{
     TestAppContext, VisualTestContext, Window, WindowHandle, point, px,
 };
 
-use super::support::{SteppedClock, chord};
+use super::support::{Browser, SteppedClock, chord, default_profile};
 use crate::host::{DownloadSettings, OfficialPlugin, OfficialPluginState};
 use crate::host_data::{
     HostTopics, ImportBrowser, ImportBrowserProfile, ImportProgress, ImportStage, StageState,
@@ -35,6 +35,59 @@ use crate::{
     OpenWindowTarget, UiHost, bind_global_keybindings, keybindings, open_import_window,
     open_little_ardia_window, open_onboarding_window, open_settings_window,
 };
+
+fn with_live_folder(cx: &mut TestAppContext) -> Browser {
+    Browser::open_with(cx, |host| {
+        let mut live = ardia_state::live::LiveState::default();
+        live.create_folder(
+            "lf".into(),
+            default_profile(host).as_str(),
+            ardia_state::live::LiveFolderKind::PullRequests,
+            None,
+            0,
+        );
+        host.set_live(live);
+    })
+}
+
+#[gpui::test]
+fn live_folders_follow_the_host_even_when_profiles_match(cx: &mut TestAppContext) {
+    let first = with_live_folder(cx);
+    assert!(first.bounds(cx, "live-folder-header").is_some());
+    let second = Browser::open(cx);
+    assert!(second.bounds(cx, "live-folder-header").is_none());
+    first.redraw(cx);
+    assert!(first.bounds(cx, "live-folder-header").is_some());
+    first.host.stage(|staged| staged.live = None);
+    first.redraw(cx);
+    assert!(first.bounds(cx, "live-folder-header").is_none());
+}
+
+#[gpui::test]
+fn live_folder_parts_survive_another_app_rendering_the_same_folder(cx: &mut TestAppContext) {
+    let first = with_live_folder(cx);
+    let mut other = cx.new_app();
+    let second = with_live_folder(&mut other);
+    assert!(second.bounds(&mut other, "live-folder-header").is_some());
+    second.host.set_live(Default::default());
+    second.redraw(&mut other);
+    assert!(second.bounds(&mut other, "live-folder-header").is_none());
+    other.quit();
+    first.click(cx, "live-folder-header");
+    assert!(first.host.calls().contains(&HostCall::Live(
+        ardia_state::live::LiveCommand::SetCollapsed {
+            folder: "lf".into(),
+            collapsed: true
+        }
+    )));
+    first
+        .handle
+        .update(cx, |_, window, _| window.remove_window())
+        .expect("close");
+    cx.run_until_parked();
+    let reopened = Browser::open(cx);
+    assert!(reopened.bounds(cx, "live-folder-header").is_none());
+}
 
 struct Win<'a, V: 'static> {
     host: Arc<MockUiHost>,
@@ -304,6 +357,83 @@ fn official_cli(blurb: &str, version: Option<&str>) -> Vec<OfficialPlugin> {
         update: None,
         example: None,
     }]
+}
+
+fn visit_for_history_test(host: &MockUiHost) {
+    let profile = host.store().snapshot().profile_order[0].clone();
+    for _ in 0..3 {
+        host.store()
+            .dispatch(Action::RecordVisit {
+                profile: profile.clone(),
+                url: "https://github.com/".into(),
+                title: "GitHub".into(),
+                favicon: None,
+            })
+            .unwrap();
+    }
+}
+
+fn clear_while_open<V: gpui::Render + 'static>(win: &mut Win<'_, V>) {
+    let profile = win.state().profile_order[0].clone();
+    let history = Arc::downgrade(win.state().history_of(&profile).unwrap());
+    win.dispatch(Action::ClearHistory {
+        profile: profile.clone(),
+        since: None,
+        until: i64::MAX,
+    });
+    assert!(win.state().history_of(&profile).unwrap().is_empty());
+    assert_eq!(history.strong_count(), 0);
+}
+
+#[gpui::test]
+fn settings_releases_cleared_history(cx: &mut TestAppContext) {
+    let mut win =
+        Win::<SettingsWindowView>::open_with(cx, visit_for_history_test, open_settings_window);
+    let profile = win.state().profile_order[0].clone();
+    let stats = |view: &SettingsWindowView| crate::settings::panes::profile_stats(view, &profile);
+    assert!(win.read(stats).starts_with("1 page in history"));
+    clear_while_open(&mut win);
+    assert!(win.read(stats).starts_with("0 pages in history"));
+}
+
+#[gpui::test]
+fn import_releases_cleared_history(cx: &mut TestAppContext) {
+    let mut win =
+        Win::<ImportWindowView>::open_with(cx, visit_for_history_test, open_import_window);
+    clear_while_open(&mut win);
+}
+
+#[gpui::test]
+fn onboarding_releases_cleared_history(cx: &mut TestAppContext) {
+    let mut win = Win::onboarding(cx, visit_for_history_test);
+    assert_eq!(win.read(OnboardingWindowView::chosen_pins), ["github"]);
+    clear_while_open(&mut win);
+    assert!(win.read(OnboardingWindowView::chosen_pins).is_empty());
+}
+
+#[gpui::test]
+fn onboarding_pin_suggestions_follow_history_while_visible(cx: &mut TestAppContext) {
+    let _clock = SteppedClock::start();
+    let mut win = Win::onboarding(cx, |_| {});
+    win.update(|view, window, cx| {
+        window.activate_a11y_for_tests();
+        view.flow.go_to(Step::Pins, 0);
+        cx.notify();
+    });
+    win.settle();
+    let check = |win: &mut Win<'_, OnboardingWindowView>, selected: bool| {
+        let tree = win.update(|_, window, _| window.a11y_tree_for_tests().unwrap());
+        let github = tree.nodes.iter().find(|(_, n)| n.label() == Some("GitHub"));
+        assert_eq!(github.and_then(|(_, n)| n.toggled()), Some(selected.into()));
+        let button = if selected { "Pin 1 Tab" } else { "Continue" };
+        assert!(tree.nodes.iter().any(|(_, n)| n.label() == Some(button)));
+    };
+    check(&mut win, false);
+    visit_for_history_test(&win.host);
+    win.cx.run_until_parked();
+    check(&mut win, true);
+    clear_while_open(&mut win);
+    check(&mut win, false);
 }
 
 #[gpui::test]
@@ -643,7 +773,7 @@ fn linux_settings_choose_native_buttons_traffic_lights_or_none(cx: &mut TestAppC
             [
                 ("native", "Native"),
                 ("trafficLights", "Traffic lights"),
-                ("hidden", "Hidden"),
+                ("hidden", "From the desktop"),
             ]
         );
         assert_eq!(s.cfg().window_buttons, expected, "{pick}");
@@ -797,6 +927,167 @@ fn shortcut_recorder_captures_keyboard_mouse_and_ignores_other_windows(cx: &mut 
     assert!(rec(&s).is_some());
     s.click("settings-pane:General");
     assert!(rec(&s).is_none());
+}
+
+#[gpui::test]
+fn settings_slash_focuses_search_once_and_leaves_typing_alone(cx: &mut TestAppContext) {
+    let sharing = super::usage_sharing::sharing_on("settings-slash");
+    let mut s = Win::settings(cx);
+    s.keys("cmd-,");
+    s.keys("/");
+    assert!(s.update(|v, window, cx| v.search.read(cx).is_focused(window)));
+    assert!(s.read(|v| v.query.is_empty()));
+    assert!(!s.has("settings-search-hint"));
+    s.typed("tabs/");
+    assert_eq!(s.read(|v| v.query.clone()), "tabs/");
+    assert_eq!(sharing.take_one("settings_search_slash_focuses"), 1);
+    s.keys("tab");
+    assert!(!s.update(|v, window, cx| v.search.read(cx).is_focused(window)));
+    assert!(!s.has("settings-search-hint"));
+    s.keys("escape");
+    assert!(s.has("settings-search-hint"));
+}
+
+#[gpui::test]
+fn settings_slash_follows_the_character_on_the_active_layout(cx: &mut TestAppContext) {
+    let mut s = Win::settings(cx);
+    s.keys("/->é");
+    assert!(s.update(|v, window, _| v.focus.is_focused(window)));
+    for (key_char, prefer_character_input) in [(None, false), (Some("/".into()), true)] {
+        let mut visual = VisualTestContext::from_window(s.handle.into(), s.cx);
+        visual.simulate_event(gpui::KeyDownEvent {
+            keystroke: gpui::Keystroke {
+                key: "/".into(),
+                key_char,
+                ..Default::default()
+            },
+            is_held: false,
+            prefer_character_input,
+        });
+        visual.run_until_parked();
+        assert!(s.update(|v, window, _| v.focus.is_focused(window)));
+    }
+    s.keys("7->/");
+    assert!(s.update(|v, window, cx| v.search.read(cx).is_focused(window)));
+    assert!(s.read(|v| v.query.is_empty()));
+    s.keys("7->/");
+    assert_eq!(s.read(|v| v.query.clone()), "/");
+    s.keys("escape");
+    assert!(s.has("settings-search-hint"));
+}
+
+#[gpui::test]
+fn settings_slash_hint_only_offers_an_available_shortcut(cx: &mut TestAppContext) {
+    let mut s = Win::settings(cx);
+    let hint = s.bounds("settings-search-hint").expect("slash hint");
+    assert_eq!(hint.size, gpui::size(px(16.), px(16.)));
+    for keys in [
+        "cmd-/", "ctrl-/", "super-/", "alt-/", "shift-/", "?", "fn-/",
+    ] {
+        s.keys(keys);
+        assert!(s.has("settings-search-hint"), "{keys}");
+        assert!(s.update(|v, window, _| v.focus.is_focused(window)));
+    }
+    s.click("settings-search-hint");
+    assert!(!s.has("settings-search-hint"));
+    s.keys("/");
+    assert_eq!(s.read(|v| v.query.clone()), "/");
+
+    let mut s = Win::settings_on(cx, "settings-pane:Profiles");
+    s.click("profile-name");
+    s.keys("cmd-a /");
+    assert_eq!(s.profile_field(), "/");
+
+    let mut s = Win::settings_on(cx, "settings-pane:Shortcuts");
+    s.click("shortcuts-search");
+    assert!(!s.has("settings-search-hint"));
+    s.typed("a/b");
+    assert_eq!(s.read(|v| v.shortcut_query.clone()), "a/b");
+    assert!(s.read(|v| v.query.is_empty()));
+}
+
+#[gpui::test]
+fn settings_slash_leaves_popups_and_multiline_editors_alone(cx: &mut TestAppContext) {
+    let mut s = Win::settings(cx);
+    s.reveal("tabs.sleepingTabs");
+    s.click("popup:tabs.sleepingTabs");
+    s.keys("/");
+    assert!(s.has("popup-menu:tabs.sleepingTabs"));
+    assert!(!s.has("settings-search-hint"));
+    assert!(!s.update(|v, window, cx| v.search.read(cx).is_focused(window)));
+
+    let mut s = Win::settings(cx);
+    s.host
+        .reply_to_settings("ReadUserFilters", serde_json::json!(""));
+    super::support::send_settings_command(
+        s.cx,
+        s.handle,
+        crate::settings::general_subpages::OPEN_FILTER_LISTS,
+    );
+    s.click("my-filters-field");
+    s.keys("/");
+    assert_eq!(s.read(|v| v.sub.filters_typed.clone()), "/");
+    assert!(!s.has("settings-search-hint"));
+}
+
+#[gpui::test]
+fn settings_slash_hint_tracks_interface_style_and_focus(cx: &mut TestAppContext) {
+    use super::support::MacGlass;
+    use ardia_state::settings::SettingsPatch;
+
+    let mut s = Win::settings(cx);
+    VisualTestContext::from_window(s.handle.into(), s.cx).composite_mac_glass(true);
+    crate::look::note_liquid_glass_available(true);
+    let hint = s.bounds("settings-search-hint").expect("slash hint");
+    let has_glass = |s: &mut Win<SettingsWindowView>| {
+        s.update(|_, window, _| {
+            window
+                .rendered_scene()
+                .liquid_glass_regions
+                .iter()
+                .any(|region| region.bounds == hint.inset(px(1.)).scale(window.scale_factor()))
+        })
+    };
+    for style in ["classic", "glass", "classic"] {
+        s.dispatch(Action::UpdateSettings {
+            patch: SettingsPatch::new().set("interfaceStyle", style),
+            from_sync: false,
+        });
+        assert_eq!(s.bounds("settings-search-hint"), Some(hint));
+        assert_eq!(has_glass(&mut s), style == "glass");
+        if style == "glass" {
+            s.keys("/");
+            assert!(!has_glass(&mut s));
+            s.keys("escape");
+            assert!(has_glass(&mut s));
+        }
+    }
+}
+
+#[gpui::test]
+fn settings_slash_keeps_focus_inside_a_sheet(cx: &mut TestAppContext) {
+    let mut s = Win::settings(cx);
+    s.update(|v, window, cx| v.open_kept_site_sheet(window, cx));
+    s.cx.run_until_parked();
+    s.keys("tab");
+    let button = s.update(|_, window, cx| window.focused(cx).expect("Cancel"));
+    s.keys("/");
+    assert!(s.update(|_, window, _| button.is_focused(window)));
+    assert!(!s.has("settings-search-hint"));
+}
+
+#[gpui::test]
+fn settings_slash_leaves_both_shortcut_capture_modes_in_charge(cx: &mut TestAppContext) {
+    for selector in ["shortcut:newTab", "shortcuts-key-search"] {
+        let mut s = Win::settings_on(cx, "settings-pane:Shortcuts");
+        s.click(selector);
+        assert!(!s.has("settings-search-hint"));
+        s.keys("/");
+        assert!(!s.update(|v, window, cx| v.search.read(cx).is_focused(window)));
+        assert!(s.read(|v| v.recording().is_some() || v.key_searching));
+        s.keys("escape");
+        assert!(s.has("settings-search-hint"));
+    }
 }
 
 #[gpui::test]
