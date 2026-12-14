@@ -346,7 +346,7 @@ impl OnboardingWindowView {
                                     .text_size(px(crate::primitives::tokens::type_size::small()))
                                     .line_height(px(17.))
                                     .text_color(ink.title)
-                                    .child(SharedString::from(line.clone())),
+                                    .child(crate::settings::rows::shown_keys(line)),
                             )
                     })),
             )

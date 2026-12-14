@@ -468,7 +468,7 @@ impl OnboardingWindowView {
                             .flex_row()
                             .gap(px(space::S))
                             .child(div().pt(px(3.)).child(icon(Icon::Check, 8., ink.title)))
-                            .child(div().flex_1().text_size(px(crate::primitives::tokens::type_size::caption())).line_height(px(crate::primitives::tokens::line_height::caption())).text_color(ink.title).child(line))
+                            .child(div().flex_1().text_size(px(crate::primitives::tokens::type_size::caption())).line_height(px(crate::primitives::tokens::line_height::caption())).text_color(ink.title).child(crate::settings::rows::shown_keys(&line)))
                     }))
                     .into_any_element()
             });

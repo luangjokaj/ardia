@@ -191,7 +191,7 @@ pub fn step_title(title: &str, subtitle: Option<&str>, ink: &Ink) -> AnyElement 
         .gap(px(space::ML))
         .child(
             crate::primitives::tracked_text::tracked_text(
-                SharedString::from(title.to_owned()),
+                crate::settings::rows::shown_keys(title),
                 26.,
                 32.,
                 STEP_TITLE_TRACKING,
@@ -495,12 +495,13 @@ pub fn option_check(
     on_click: Click,
 ) -> AnyElement {
     let ink = *ink;
+    let title = crate::settings::rows::shown_keys(title);
     let id: SharedString = id.into();
     let selector = id.to_string();
     let face = selector.clone();
     let card = div()
         .id(id)
-        .a11y(Role::CheckBox, title.to_owned())
+        .a11y(Role::CheckBox, title.to_string())
         .a11y_toggled(selected)
         .aria_disabled(disabled)
         .debug_selector(move || face)
@@ -548,7 +549,7 @@ pub fn option_check(
                     .text_size(px(crate::primitives::tokens::type_size::body()))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(ink.title)
-                    .child(SharedString::from(title.to_owned())),
+                    .child(title),
             )
             .when(!subtitle.is_empty(), |this| {
                 this.child(
@@ -746,7 +747,10 @@ pub struct Segment {
     pub image: Option<std::sync::Arc<gpui::Image>>,
 }
 
-pub fn option_row(id: &str, title: &str, segments: Vec<Segment>, ink: &Ink) -> AnyElement {
+pub fn option_row(id: &str, title: &str, mut segments: Vec<Segment>, ink: &Ink) -> AnyElement {
+    for segment in &mut segments {
+        segment.title = crate::settings::rows::shown_keys(&segment.title).into();
+    }
     let ink = *ink;
     let card = id.to_owned();
     let heading = format!("{id}:title");
