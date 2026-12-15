@@ -10,7 +10,7 @@ import { useSearchOpen } from "../../state/search/hooks";
 import { useSelectedTab } from "../../state/tabs/hooks";
 import { noteDeckBarTop, watchDeckBar } from "../../state/toasts/store";
 import { boundedBottomBarSide } from "../../lib/bottomBarSpan";
-import type { MaterialScheme } from "../../lib/material/schemes";
+import type { MaterialScheme } from "@ardia/phone-native/src/materialSchemes.ts";
 import type { BrowserTab } from "../../state/tabs/tabModels";
 import { Favicon, LoadWash, materialWashTint, screenReaderActions, Symbol, useReduceMotion, type LoadWashValues } from "../ui";
 import { MaterialBottomBar, type MaterialBottomBarProps } from "../ui/MaterialBottomBar";
@@ -261,7 +261,7 @@ export function MaterialBarPill({ tab, scheme, wash = null, onExpand, onMore }: 
           onLongPress={onLongPress}
           style={[styles.pill, { backgroundColor: scheme.surfaceContainer }]}
         >
-          {wash ? <LoadWash testID="materialBarPillLoadWash" values={wash} tint={materialWashTint(scheme, tab.isPrivate)} cornerRadius={materialShape.full} look="wash" /> : null}
+          {wash ? <LoadWash testID="materialBarPillLoadWash" values={wash} tint={materialWashTint(scheme, tab.isPrivate)} cornerRadius={materialShape.full} /> : null}
           {address.isPrivate ? <Symbol name="eyes" size={materialBarPill.siteIcon} color={scheme.onSurfaceVariant} /> : null}
           {address.insecure ? (
             <NotSecureLock testID="materialBarPillNotSecure" size={materialBarPill.siteIcon} color={scheme.error} />

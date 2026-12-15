@@ -40,7 +40,8 @@ jobs:
       CARGO_TERM_COLOR: never
       CARGO_INCREMENTAL: "0"
       CARGO_PROFILE_TEST_DEBUG: "0"
-      CARGO_PROFILE_TEST_OPT_LEVEL: ${{ inputs.runner == 'macos' && '1' || '0' }}
+      CARGO_PROFILE_TEST_OPT_LEVEL: "0"
+      CARGO_PROFILE_TEST_CODEGEN_UNITS: "128"
       AGENT_SHA: ${{ inputs.sha }}
       AGENT_NONCE: ${{ inputs.nonce }}
       AGENT_COMMAND: ${{ inputs.command }}

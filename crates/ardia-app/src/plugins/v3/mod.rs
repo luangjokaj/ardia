@@ -12,6 +12,7 @@ pub mod event_journal;
 pub mod extension_access;
 pub mod extensions;
 pub mod extensions_round;
+mod grant_set;
 pub mod grants;
 pub mod host;
 pub mod hot_reload;
@@ -35,7 +36,7 @@ pub mod style_shim;
 pub mod suspension;
 pub mod themes;
 pub mod ui;
-pub mod url_match;
+pub use ardia_webkit::url_match;
 pub mod webkit_bridge;
 
 #[cfg(test)]
@@ -289,9 +290,10 @@ impl Pushed {
 pub fn install_ui(cx: &mut gpui::App, coordinator: &Arc<AppCoordinator>) {
     let firing = Arc::downgrade(coordinator);
     let fired: ui::CommandFired = Arc::new(move |owner, command| {
-        if let Some(manager) = firing.upgrade().and_then(|c| c.plugins_v3()) {
-            manager.fire(owner, command);
-        }
+        firing
+            .upgrade()
+            .and_then(|c| c.plugins_v3())
+            .is_some_and(|manager| manager.fire(owner, command))
     });
     ui::install(
         cx,

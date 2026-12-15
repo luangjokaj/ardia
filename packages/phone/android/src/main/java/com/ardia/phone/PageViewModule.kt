@@ -173,6 +173,8 @@ class PageViewModule : Module() {
 
         AsyncFunction("goForward") { pageId: String -> PhonePages.require(pageId).goForward() }.runOnQueue(Queues.MAIN)
 
+        AsyncFunction("visitDespiteCertificate") { pageId: String, token: String -> PhonePages.require(pageId).visitDespiteCertificate(token) }.runOnQueue(Queues.MAIN)
+
         AsyncFunction("find") { pageId: String, text: String -> PhonePages.find(pageId, text) }.runOnQueue(Queues.MAIN)
 
         AsyncFunction("findNext") { pageId: String -> PhonePages.require(pageId).findNext() }.runOnQueue(Queues.MAIN)
@@ -225,7 +227,7 @@ class PageViewModule : Module() {
 
         AsyncFunction("setPageSummariesEnabled") { enabled: Boolean ->
             PageSummaryChoice.enable(context, enabled)
-            if (!enabled) PhonePages.dismissSummaries() else PhonePages.resetPinches()
+            if (!enabled) PhonePages.dismissSummaries()
             PageSummaryChoice.isEnabled(context)
         }.runOnQueue(Queues.MAIN)
 
@@ -445,8 +447,6 @@ class PageViewModule : Module() {
             Prop("reopensOnSwipeForward") { view: PageView, reopens: Boolean? -> view.reopensOnSwipeForward = reopens == true }
 
             Prop("pullToRefresh") { view: PageView, enabled: Boolean? -> view.pullToRefresh = enabled == true }
-
-            Prop("pinchesToDeck") { view: PageView, enabled: Boolean? -> view.pinchesToDeck = enabled == true }
 
             Prop("surfaceColor") { view: PageView, colour: Int? -> view.surfaceColor = colour }
 

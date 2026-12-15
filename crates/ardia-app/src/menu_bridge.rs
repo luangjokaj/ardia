@@ -8,7 +8,7 @@ use ardia_state::windows::{
 };
 use ardia_state::{BrowserState, EntryId, ProfileId, TabId, WindowId};
 use ardia_ui::pages::PageKind;
-use ardia_ui::{PageCommand, UiHost, UtilityWindowKind};
+use ardia_ui::{HostCommand, PageCommand, UiHost, UtilityWindowKind};
 use serde_json::Value;
 
 use crate::coordinator::{AppCoordinator, ShellEffect};
@@ -211,21 +211,19 @@ impl AppCoordinator {
     ) -> Result<CommandOutcome, String> {
         let state = self.store().snapshot();
         let window = window.ok_or("there's no window")?;
-        let profile = state
-            .window(window.as_str())
-            .map(|w| w.profile_id.clone())
-            .ok_or("there's no window")?;
+        let win = state.window(window.as_str()).ok_or("there's no window")?;
         let (Some(engine), Some(engine_window), Some(engine_profile)) = (
             self.engine(),
             self.engine_window(&window),
-            self.engine_profile(&profile),
+            self.engine_profile(&win.profile_id),
         ) else {
             return Err("the page isn't open in the engine".into());
         };
-        engine
-            .execute_chrome_command(engine_window, command, engine_profile)
-            .map_err(|e| e.to_string())
-            .map(|_| CommandOutcome::Ran)
+        match engine.execute_chrome_command(engine_window, command, engine_profile) {
+            Ok(true) => Ok(CommandOutcome::Ran),
+            Ok(false) => Err("the window can't do that right now".into()),
+            Err(e) => Err(e.to_string()),
+        }
     }
 
     fn toggle_setting(&self, key: &str) -> Result<CommandOutcome, String> {
@@ -900,23 +898,23 @@ impl AppCoordinator {
                     .map(|()| CommandOutcome::Ran)
             }
             BridgeCommand::App(Command::Reload) => {
-                self.reload(need_tab()?, false);
+                self.send(HostCommand::Reload(need_tab()?, false));
                 ran
             }
             BridgeCommand::App(Command::ForceReload) => {
-                self.reload(need_tab()?, true);
+                self.send(HostCommand::Reload(need_tab()?, true));
                 ran
             }
             BridgeCommand::App(Command::Stop) => {
-                self.stop_loading(need_tab()?);
+                self.send(HostCommand::StopLoading(need_tab()?));
                 ran
             }
             BridgeCommand::App(Command::Back) => {
-                self.go_back(need_tab()?);
+                self.send(HostCommand::GoBack(need_tab()?));
                 ran
             }
             BridgeCommand::App(Command::Forward) => {
-                self.go_forward(need_tab()?);
+                self.send(HostCommand::GoForward(need_tab()?));
                 ran
             }
             BridgeCommand::App(cmd @ (Command::InspectElements | Command::JavaScriptConsole)) => {
@@ -943,7 +941,7 @@ impl AppCoordinator {
                     .map_err(|e| e.to_string())
             }
             BridgeCommand::App(Command::ToggleDevTools) => {
-                self.toggle_devtools(need_tab()?);
+                self.send(HostCommand::ToggleDevTools(need_tab()?));
                 ran
             }
             BridgeCommand::App(Command::FindInPage) => {
@@ -967,7 +965,11 @@ impl AppCoordinator {
                     .map(|t| t.live.find.query.clone())
                     .filter(|query| !query.is_empty())
                     .ok_or("there's nothing to find")?;
-                self.find_in_page(tab, query, cmd == Command::FindNext);
+                self.send(HostCommand::FindInPage {
+                    tab,
+                    query,
+                    forward: cmd == Command::FindNext,
+                });
                 ran
             }
             BridgeCommand::App(cmd @ (Command::ZoomIn | Command::ZoomOut | Command::ZoomReset))
@@ -978,7 +980,7 @@ impl AppCoordinator {
                     Command::ZoomOut => -1,
                     _ => 0,
                 };
-                self.zoom_step(need_tab()?, direction);
+                self.send(HostCommand::ZoomStep(need_tab()?, direction));
                 ran
             }
             BridgeCommand::App(
@@ -1014,7 +1016,7 @@ impl AppCoordinator {
                 ran
             }
             BridgeCommand::App(Command::Share) => {
-                self.share_tab(need_tab()?);
+                self.send(HostCommand::ShareTab(need_tab()?));
                 ran
             }
             BridgeCommand::App(cmd @ (Command::CopyUrl | Command::CopyUrlAsMarkdown)) => {
@@ -2163,6 +2165,17 @@ mod tests {
             bounced.is_empty(),
             "app commands sent back to the window, which would loop: {bounced:?}"
         );
+    }
+
+    #[test]
+    fn chrome_command_reports_false_engine_result_as_not_run() {
+        let app = routed_app();
+        let window = app.focused_window();
+        assert_eq!(
+            app.chrome_command(window.clone(), IDC_TASK_MANAGER),
+            Ok(CommandOutcome::Ran)
+        );
+        assert!(app.chrome_command(window, 0).is_err());
     }
 
     #[cfg(target_os = "macos")]

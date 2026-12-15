@@ -62,6 +62,18 @@ type Stayed = Rc<dyn Fn(&AppCoordinator)>;
 type PageIdentity = (u64, Option<u64>);
 const MODE_SWITCH_ROUNDS: u32 = 16;
 
+struct SwitchPlan {
+    engine: PageEngine,
+    navigation: Option<u64>,
+    document: Option<u64>,
+    save_rule: Option<Option<PageEngine>>,
+    unsaved: Option<LocalBoxFuture<'static, bool>>,
+    window: WindowId,
+    check_work: bool,
+    routed: Option<RoutedHere>,
+    stayed: Option<Stayed>,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct EngineOffer {
     pub site: String,
@@ -158,7 +170,6 @@ pub struct WebKitBook {
     probing_video: HashSet<TabId>,
     confirms: HashMap<u64, oneshot::Sender<bool>>,
     next_confirm: u64,
-    visited: HashMap<TabId, String>,
     pub(crate) applied_zoom: HashMap<TabId, f64>,
     applied_muted: HashMap<TabId, bool>,
     stores: HashMap<TabId, (String, bool)>,
@@ -398,15 +409,16 @@ impl AppCoordinator {
         self.leave_webkit_site(tab);
         self.webkit_services_closed(tab);
         let mut bridge = self.bridge.lock();
-        bridge.webkit.visited.remove(tab);
         bridge.webkit.applied_zoom.remove(tab);
         bridge.webkit.applied_muted.remove(tab);
         bridge.webkit.stores.remove(tab);
         bridge.webkit.finding.remove(tab);
-        bridge.icon_urls.remove(tab);
-        bridge.icon_themes.remove(tab);
-        bridge.favicon_pages.remove(tab);
+        bridge.webkit.reported_urls.remove(tab);
+        bridge.webkit.webkit_sites.remove(tab);
+        bridge.clear_tab_icon(tab);
+        bridge.take_theme_stale(tab);
         drop(bridge);
+        self.clear_recorded_visit(tab);
         self.mark_dirty();
     }
 
@@ -468,14 +480,7 @@ impl AppCoordinator {
         }
         {
             let mut bridge = self.bridge.lock();
-            let book = &mut bridge.webkit;
-            let open = |tab: &TabId| state.tab(tab.as_str()).is_some();
-            book.kept_for_cli.retain(open);
-            book.visits.retain(|tab, _| open(tab));
-            book.documents.retain(|tab, _| open(tab));
-            book.cooling.retain(open);
-            book.pending_moves.retain(|tab, _| open(tab));
-            book.last_moved.retain(|tab, _| open(tab));
+            retain_open_webkit_tabs(&mut bridge.webkit, state);
         }
         page::keep_copied_history(|tab| {
             state.tab(tab.as_str()).is_some()
@@ -710,6 +715,9 @@ impl AppCoordinator {
         if (moved || restored) && !blank {
             update.url = Some(nav.url.clone());
             self.forget_icon_left_behind(tab, &nav.url, &mut update);
+            if listed.favicon.is_some() && update.favicon.is_none() {
+                self.move_webkit_icon_with_its_document(tab, &nav.url);
+            }
         }
         if nav.title.is_empty() || blank {
             update.title = None;
@@ -751,7 +759,7 @@ impl AppCoordinator {
                         &nav.committed_url,
                     );
                 }
-                self.note_webkit_visit(&tab, &nav);
+                self.note_webkit_visit(&tab, &nav, listed.live.loading && !nav.loading);
                 crate::control_events::note_webkit_navigation(
                     &self.store().snapshot(),
                     &tab,
@@ -797,7 +805,7 @@ impl AppCoordinator {
                 self.note_document(&tab, PageEngine::Webkit);
                 self.note_document_committed_for_file_arms();
                 crate::control_events::note_webkit_commit(&tab);
-                self.bridge.lock().webkit.visited.remove(&tab);
+                self.webkit_document_committed(&tab);
                 self.webkit_services_committed(&tab);
             }
             WebKitEvent::PendingLoadEnded => self.finish_webkit_load(&tab),
@@ -815,9 +823,7 @@ impl AppCoordinator {
                     self.dispatch_quietly(Action::SetZoom { tab, zoom });
                 }
             }
-            WebKitEvent::Icons(icons) => {
-                self.favicon_for_tab(tab, icons.into_iter().next());
-            }
+            WebKitEvent::Icons(icons) => self.webkit_icons(&tab, icons),
             WebKitEvent::FindMatches(count, active) => {
                 let current = listed.live.find.clone();
                 if current.open {
@@ -1001,32 +1007,6 @@ impl AppCoordinator {
             None => page::drop_held(held),
         }
         self.mark_dirty();
-    }
-
-    fn note_webkit_visit(&self, tab: &TabId, nav: &WebKitNavigation) {
-        let web = nav.url.starts_with("https://") || nav.url.starts_with("http://");
-        if !web || nav.url != nav.committed_url || nav.title.is_empty() {
-            return;
-        }
-        let state = self.store().snapshot();
-        let Some(listed) = state.tab(tab.as_str()) else {
-            return;
-        };
-        if listed.is_incognito() {
-            return;
-        }
-        let key = format!("{}\n{}", nav.url, nav.title);
-        let fresh = self.bridge.lock().webkit.visited.get(tab) != Some(&key);
-        if !fresh {
-            return;
-        }
-        self.bridge.lock().webkit.visited.insert(tab.clone(), key);
-        self.dispatch_quietly(Action::RecordVisit {
-            profile: listed.profile_id.clone(),
-            url: nav.url.clone(),
-            title: nav.title.clone(),
-            favicon: listed.favicon.clone(),
-        });
     }
 
     pub(crate) fn note_engine_event(&self, event: &EngineEvent) {
@@ -1863,15 +1843,18 @@ impl AppCoordinator {
                 let moved = me
                     .run_switch(
                         &tab,
-                        engine,
                         &url,
-                        (navigation, document),
-                        save_rule,
-                        unsaved,
-                        window,
-                        check_work,
-                        routed,
-                        stayed,
+                        SwitchPlan {
+                            engine,
+                            navigation,
+                            document,
+                            save_rule,
+                            unsaved,
+                            window,
+                            check_work,
+                            routed,
+                            stayed,
+                        },
                     )
                     .await;
                 me.bridge.lock().webkit.switching.remove(&tab);
@@ -1881,20 +1864,18 @@ impl AppCoordinator {
         )
     }
 
-    #[allow(clippy::too_many_arguments)]
-    async fn run_switch(
-        self: &Arc<Self>,
-        tab: &TabId,
-        engine: PageEngine,
-        url: &str,
-        (navigation, document): (Option<u64>, Option<u64>),
-        save_rule: Option<Option<PageEngine>>,
-        unsaved: Option<LocalBoxFuture<'static, bool>>,
-        window: WindowId,
-        check_work: bool,
-        routed: Option<RoutedHere>,
-        stayed: Option<Stayed>,
-    ) -> bool {
+    async fn run_switch(self: &Arc<Self>, tab: &TabId, url: &str, plan: SwitchPlan) -> bool {
+        let SwitchPlan {
+            engine,
+            navigation,
+            document,
+            save_rule,
+            unsaved,
+            window,
+            check_work,
+            routed,
+            stayed,
+        } = plan;
         let holds = self.mode_still_holds();
         let still: Rc<dyn Fn() -> bool> = {
             let me = Arc::downgrade(self);
@@ -2745,6 +2726,27 @@ fn webkit_mute_change(
             .as_deref()
             .is_some_and(|pending| ardia_state::mute::silenced_at(state, listed, pending));
     (applied != Some(wanted)).then_some(wanted)
+}
+
+pub(super) fn retain_open_webkit_tabs(book: &mut WebKitBook, state: &BrowserState) {
+    let open = |tab: &TabId| state.tab(tab.as_str()).is_some();
+    book.offers.retain(|tab, _| open(tab));
+    book.switching.retain(open);
+    book.moving.retain(open);
+    book.kept_for_cli.retain(open);
+    book.visits.retain(|tab, _| open(tab));
+    book.documents.retain(|tab, _| open(tab));
+    book.reported_urls.retain(|tab, _| open(tab));
+    book.probing_video.retain(open);
+    book.applied_muted.retain(|tab, _| open(tab));
+    book.stores.retain(|tab, _| open(tab));
+    book.finding.retain(|tab, _| open(tab));
+    book.engine_back.retain(|tab, _| open(tab));
+    book.real_can_go_back.retain(|tab, _| open(tab));
+    book.webkit_sites.retain(|tab, _| open(tab));
+    book.cooling.retain(open);
+    book.pending_moves.retain(|tab, _| open(tab));
+    book.last_moved.retain(|tab, _| open(tab));
 }
 
 #[cfg(test)]

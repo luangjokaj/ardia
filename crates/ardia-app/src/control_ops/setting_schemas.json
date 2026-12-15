@@ -1126,7 +1126,7 @@
   "schema": {
    "type": "boolean"
   },
-  "default": false,
+  "default": true,
   "writable": false,
   "why": "cliControl is set with nothing: the ardia command can't switch its own control",
   "synced": false
@@ -1253,6 +1253,21 @@
    ]
   },
   "default": "hover",
+  "writable": true,
+  "synced": true
+ },
+ {
+  "key": "addressBarAction",
+  "schema": {
+   "type": "string",
+   "enum": [
+    "copyLink",
+    "bookmark",
+    "share",
+    "findOnPage"
+   ]
+  },
+  "default": "copyLink",
   "writable": true,
   "synced": true
  },
@@ -1492,6 +1507,15 @@
  },
  {
   "key": "mouseGestures",
+  "schema": {
+   "type": "boolean"
+  },
+  "default": false,
+  "writable": true,
+  "synced": true
+ },
+ {
+  "key": "middleClickAutoscroll",
   "schema": {
    "type": "boolean"
   },

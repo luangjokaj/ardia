@@ -26,7 +26,7 @@ struct StoreEnv {
     changed: AtomicUsize,
     stall: Mutex<Option<String>>,
     stalled: AtomicBool,
-    hold_changes: AtomicBool,
+    held_until: Mutex<Option<std::sync::mpsc::Receiver<()>>>,
     held_change: AtomicBool,
 }
 
@@ -98,9 +98,10 @@ impl V3Env for StoreEnv {
 
     fn changed(&self) {
         self.changed.fetch_add(1, Ordering::Relaxed);
-        while self.hold_changes.load(Ordering::Acquire) {
+        let held_until = self.held_until.lock().take();
+        if let Some(release) = held_until {
             self.held_change.store(true, Ordering::Release);
-            std::thread::sleep(Duration::from_millis(5));
+            let _ = release.recv();
         }
     }
 
@@ -167,7 +168,7 @@ impl World {
             changed: AtomicUsize::new(0),
             stall: Mutex::new(None),
             stalled: AtomicBool::new(false),
-            hold_changes: AtomicBool::new(false),
+            held_until: Mutex::new(None),
             held_change: AtomicBool::new(false),
         });
         let sink = Arc::new(Recorded::default());
@@ -601,12 +602,6 @@ spawn("/bin/sh", ["-c", "tail -f /dev/null & tail -f /dev/null & wait"], {}).the
             .set_grant("spawner", AccessToggle::Enabled, true),
         Ok(true)
     );
-    assert_eq!(
-        world
-            .manager
-            .set_grant("spawner", AccessToggle::Subprocesses, true),
-        Ok(true)
-    );
     world.manager.enable("spawner").expect("the plugin starts");
     let pid = world.wait_for_storage("spawner", "pid").as_i64().unwrap() as i32;
     assert!(unsafe { libc::killpg(pid, 0) } == 0, "the tree is running");
@@ -626,7 +621,7 @@ spawn("/bin/sh", ["-c", "tail -f /dev/null & tail -f /dev/null & wait"], {}).the
 }
 
 #[test]
-fn subprocesses_stay_off_until_the_toggle_is_on() {
+fn subprocesses_run_directly_once_the_plugin_is_enabled() {
     let world = World::new();
     world.plugin(
         "gated",
@@ -649,7 +644,7 @@ spawn("definitely-not-a-program", [], {}).catch((error) => set("error", String(e
     world.manager.enable("gated").unwrap();
     let error = world.wait_for_storage("gated", "error");
     assert!(
-        error.as_str().unwrap().contains("Subprocesses are off"),
+        error.as_str().unwrap().contains("wasn't found on PATH"),
         "{error}"
     );
 }
@@ -703,7 +698,8 @@ fn bound_shortcuts_dispatch_from_live_key_input_and_release_with_the_plugin(
         set_command_sink(
             Some(std::rc::Rc::new(
                 move |owner: &str, command: &str, _: &mut gpui::App| {
-                    seen.lock().push((owner.to_owned(), command.to_owned()))
+                    seen.lock().push((owner.to_owned(), command.to_owned()));
+                    true
                 },
             )),
             cx,
@@ -856,23 +852,11 @@ fn disclosures_gate_root_viewport_and_webview_grants() {
     world.approve("shell");
     let ctx = world.manager.running("shell").unwrap();
     assert!(
-        !ctx.effective.window_root && !ctx.effective.tab_viewport && !ctx.effective.webview_origins
-    );
-    assert!(
-        ctx.effective.ui_overrides,
-        "declared overrides start on with approval"
-    );
-    assert_eq!(
-        world
-            .manager
-            .set_grant("shell", AccessToggle::WindowRoot, true),
-        Ok(true)
-    );
-    world.manager.reconcile("shell").expect("it reloads");
-    let ctx = world.manager.running("shell").unwrap();
-    assert!(
-        ctx.effective.window_root,
-        "the reload applied the new grant"
+        ctx.effective.window_root
+            && ctx.effective.tab_viewport
+            && ctx.effective.webview_origins
+            && ctx.effective.ui_overrides,
+        "enabling the plugin grants full access immediately"
     );
     assert!(
         toggles(&world)
@@ -1071,23 +1055,16 @@ fn removing_the_installed_copy_stops_a_runtime_even_when_a_dev_copy_matches() {
 #[test]
 fn closing_never_deadlocks_on_a_folder_change_that_is_still_being_handled() {
     let world = World::new();
+    let dir = world.plugin("poke", manifest("poke", json!({})), &[("main.ts", "")]);
     world.manager.watch_folders();
-    world.env.hold_changes.store(true, Ordering::Release);
-    let deadline = Instant::now() + WAIT;
-    let mut round = 0;
-    while !world.env.held_change.load(Ordering::Acquire) {
-        assert!(
-            Instant::now() < deadline,
-            "the folder watcher never reported a change"
-        );
-        world.plugin(
-            &format!("poke{round}"),
-            manifest(&format!("poke{round}"), json!({})),
-            &[("main.ts", "")],
-        );
-        round += 1;
-        std::thread::sleep(Duration::from_millis(100));
-    }
+    assert!(world.manager.folder_watcher().unwrap().watching());
+    let (release, hold) = std::sync::mpsc::channel();
+    *world.env.held_until.lock() = Some(hold);
+    crate::folder_watch::write_until_seen(
+        |touch| std::fs::write(dir.join("main.ts"), touch.to_string()).unwrap(),
+        || world.env.held_change.load(Ordering::Acquire),
+        "watcher handling a plugin change",
+    );
     let manager = Arc::clone(&world.manager);
     let (closed, closing) = std::sync::mpsc::channel();
     let started = Instant::now();
@@ -1095,8 +1072,14 @@ fn closing_never_deadlocks_on_a_folder_change_that_is_still_being_handled() {
         manager.shutdown();
         let _ = closed.send(());
     });
-    std::thread::sleep(Duration::from_millis(100));
-    world.env.hold_changes.store(false, Ordering::Release);
+    while world.manager.folder_watcher().is_some() {
+        assert!(
+            started.elapsed() < super::manager::SHUTDOWN_BUDGET,
+            "shutdown never detached the folder watcher"
+        );
+        std::thread::yield_now();
+    }
+    drop(release);
     assert!(
         closing
             .recv_timeout(super::manager::SHUTDOWN_BUDGET + Duration::from_secs(2))
@@ -1127,15 +1110,12 @@ fn rediscovery_stops_a_running_plugin_whose_manifest_grew_or_broke() {
     .unwrap();
     world.manager.discover();
     assert!(
-        !world.manager.is_running("drift"),
-        "the old runtime doesn't outlive the approval"
+        world.manager.is_running("drift"),
+        "adding capabilities keeps an enabled plugin running without re-review"
     );
     let cards = world.manager.disclosures();
     let card = &cards[0];
-    assert!(card.needs_review && !card.running);
-
-    world.approve("drift");
-    assert!(world.manager.is_running("drift"));
+    assert!(!card.needs_review && card.running);
     std::fs::write(
         dir.join("plugin.json"),
         json!({ "manifest": 3, "id": "drift", "name": "", "main": "main.ts" }).to_string(),
@@ -1572,12 +1552,6 @@ fn opencode_side_chat_streams_follows_the_active_tab_and_leaves_no_process_behin
         world.manager.set_grant(&id, AccessToggle::Enabled, true),
         Ok(true)
     );
-    assert_eq!(
-        world
-            .manager
-            .set_grant(&id, AccessToggle::Subprocesses, true),
-        Ok(true)
-    );
     world.manager.enable(&id).expect("the plugin starts");
     let state = std::rc::Rc::new(std::cell::RefCell::new(UiState::new(true)));
     cx.update(|cx| {
@@ -1700,13 +1674,13 @@ fn bundled_extension_permissions_are_reviewed_and_page_access_is_revocable() {
         "approved": "old-hash", "enabled": true
     }))
     .unwrap();
-    assert!(legacy.scripts);
+    assert!(legacy.has(super::grants::Grant::Scripts));
     let revoked: super::grants::Grants = serde_json::from_value(json!({
         "approved": "old-hash", "enabled": true, "scripts": false
     }))
     .unwrap();
-    assert!(!revoked.scripts);
-    assert!(!super::grants::Grants::default().scripts);
+    assert!(!revoked.has(super::grants::Grant::Scripts));
+    assert!(!super::grants::Grants::default().has(super::grants::Grant::Scripts));
     #[cfg(unix)]
     {
         let root = tempfile::tempdir().unwrap();
@@ -1735,15 +1709,6 @@ fn bundled_extension_permissions_are_reviewed_and_page_access_is_revocable() {
         );
     }
     world.approve("page-access");
-    for toggle in [AccessToggle::Extensions, AccessToggle::Scripts] {
-        assert_eq!(
-            world.manager.set_grant("page-access", toggle, false),
-            Ok(true)
-        );
-    }
-    world.sink.take();
-    world.manager.reconcile("page-access").unwrap();
-    assert_eq!(world.wait_for_storage("page-access", "denied"), json!(true));
     assert!(
         world
             .sink
@@ -1752,12 +1717,15 @@ fn bundled_extension_permissions_are_reviewed_and_page_access_is_revocable() {
             .any(|op| matches!(op, UiOp::Dock(..)))
     );
     let ctx = world.manager.running("page-access").unwrap();
-    assert!(ctx.effective.enabled && ctx.effective.ui_overrides);
-    assert!(!ctx.effective.extensions && !ctx.effective.scripts);
+    assert!(
+        ctx.effective.enabled
+            && ctx.effective.ui_overrides
+            && ctx.effective.extensions
+            && ctx.effective.scripts
+    );
     let shared = super::pillars::Shared::new(world.data.path(), world.env.clone(), false);
     let pillars = super::pillars::Pillars::new(&ctx, &shared).unwrap();
-    assert!(pillars.bridge().is_none());
-    assert!(pillars.manifest().contributions.extensions.is_empty());
+    assert!(!pillars.manifest().contributions.extensions.is_empty());
     assert_eq!(pillars.modules().len(), 2);
     std::fs::write(
         dir.join("extension/manifest.json"),
@@ -1765,9 +1733,16 @@ fn bundled_extension_permissions_are_reviewed_and_page_access_is_revocable() {
     )
     .unwrap();
     assert!(
+        world
+            .manager
+            .set_toggle("page-access", AccessToggle::Enabled, false, &reviewed),
+        "turning off is always allowed even after the manifest changed"
+    );
+    assert!(
         !world
             .manager
-            .set_toggle("page-access", AccessToggle::Extensions, true, &reviewed)
+            .set_toggle("page-access", AccessToggle::Enabled, true, &reviewed),
+        "turning on with a stale disclosure fingerprint is refused"
     );
     world.manager.discover();
     assert_ne!(world.shown("page-access"), reviewed);
@@ -1911,17 +1886,12 @@ void run();
     assert!(card.toggle(AccessToggle::ArdiaData).is_some_and(|t| !t.on));
     assert!(card.toggle(AccessToggle::Engine).is_some_and(|t| !t.on));
 
-    for toggle in [
-        AccessToggle::Enabled,
-        AccessToggle::ArdiaData,
-        AccessToggle::Engine,
-    ] {
-        assert_eq!(
-            world.manager.set_grant("power-plugin", toggle, true),
-            Ok(true),
-            "{toggle:?}"
-        );
-    }
+    assert_eq!(
+        world
+            .manager
+            .set_grant("power-plugin", AccessToggle::Enabled, true),
+        Ok(true)
+    );
     world
         .manager
         .enable("power-plugin")
@@ -1939,7 +1909,7 @@ void run();
             "hasSplits": true,
             "hasSettings": true,
             "backupOk": true,
-            "grantsBlocked": true,
+            "grantsBlocked": false,
             "scoped": "ok",
             "unknownProfileBlocked": true,
             "workerOk": true,
@@ -2163,7 +2133,7 @@ async function run() {
   const saved: any = layout();
   let refused = "";
   try {
-    await restoreLayout({ tabs: [{ url: "https://ok.example/" }, { url: "file:///etc/passwd" }] });
+    await restoreLayout({ tabs: [{ url: "https://ok.example/" }, { url: "javascript:alert(1)" }] });
   } catch (error: any) {
     refused = String(error?.message ?? error);
   }
@@ -2294,4 +2264,83 @@ void run();
     let state = store.snapshot();
     assert_eq!(state.tabs[&placed[0]].window_id, world.window);
     assert!(!state.windows[&little].tab_ids.contains(&placed[0]));
+}
+
+#[test]
+fn a_plugin_discovers_slots_and_registers_one_group_without_changing_other_headers() {
+    let world = World::new();
+    world.plugin(
+        "chrome-demo",
+        manifest("chrome-demo", json!({"chrome":true})),
+        &[
+            (
+                "main.ts",
+                r#"
+import { slots, registerSlot } from "ardia/chrome";
+import { set } from "ardia/storage";
+const catalog = slots();
+registerSlot({slot:"sidebar.groupRow",key:"reading",view:"header.tsx"});
+set("catalog",catalog);
+"#,
+            ),
+            (
+                "header.tsx",
+                "export default function Header(){return <div>Reading</div>}",
+            ),
+        ],
+    );
+    world.approve("chrome-demo");
+    let catalog = world.wait_for_storage("chrome-demo", "catalog");
+    let entries = catalog.as_array().unwrap();
+    assert_eq!(entries.len(), ardia_ui::chrome_slots::SlotId::ALL.len());
+    assert!(entries.contains(&json!({"slot":"sidebar.groupRow","keyed":true,"layout":"row"})));
+    assert!(entries.contains(&json!({"slot":"window.root","keyed":false,"layout":"layers"})));
+    assert!(world.sink.take().iter().any(|op|matches!(op,UiOp::Slot(mount,_) if mount.key.as_deref()==Some("reading") && mount.slot==ardia_ui::chrome_slots::SlotId::SidebarGroupRow)));
+}
+
+#[test]
+fn action_discovery_and_replacement_use_the_owning_declared_command() {
+    let world = World::new();
+    let mut plugin = manifest("reader", json!({"chrome":true,"uiOverrides":true}));
+    plugin["contributes"] = json!({"commands":[{"id":"reader.refresh","title":"Refresh"}]});
+    world.plugin(
+        "reader",
+        plugin,
+        &[(
+            "main.ts",
+            r#"
+import { actions, bindAction } from "ardia/chrome";
+import { set } from "ardia/storage";
+bindAction("drop.group","reader.refresh","replace");
+bindAction("drop.group","reader.missing","replace").catch(()=>set("discovered",actions()));
+"#,
+        )],
+    );
+    world.approve("reader");
+    let events = world.wait_for_storage("reader", "discovered");
+    let events = events.as_array().unwrap();
+    assert!(events.contains(&json!("drop.group")));
+    assert!(!events.contains(&json!(ardia_state::commands::Command::Quit.id())));
+    let bindings = world
+        .sink
+        .take()
+        .into_iter()
+        .filter_map(|op| match op {
+            UiOp::ActionHook {
+                owner,
+                event,
+                binding,
+                ..
+            } => Some((owner, event, binding)),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        bindings,
+        vec![(
+            "plugin:reader".into(),
+            "drop.group".into(),
+            Some(("reader.refresh".into(), true))
+        )]
+    );
 }

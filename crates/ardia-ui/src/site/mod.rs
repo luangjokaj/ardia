@@ -5,6 +5,7 @@ pub mod parts;
 pub mod prompts;
 pub mod render;
 pub mod selection;
+pub mod spec;
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -14,19 +15,12 @@ use ardia_state::TabId;
 use ardia_state::windows::Popover;
 use gpui::{Context, Task, Window};
 
+use crate::HostCommand;
 use crate::msg::Msg;
 use crate::sidebar::motion_clock;
 use crate::window::browser_window::BrowserWindowView;
 
 pub use model::{SiteAnswer, SitePage, SitePanel};
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum Expanded {
-    #[default]
-    None,
-    Connection,
-    More,
-}
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum SiteMsg {
@@ -36,7 +30,6 @@ pub enum SiteMsg {
     ExternalAlways { id: String, on: bool },
     SelectDevice { chooser: i32, index: usize },
     OfferRemember(bool),
-    Expand(Expanded),
     ZoomHover(bool),
     ZoomChanged(TabId),
     SelectionChanged,
@@ -75,7 +68,7 @@ pub fn page_surface_left(anchor: PageAnchor, surface: PageSurface, pane: f32, wi
 
 #[derive(Default)]
 pub struct SiteUi {
-    expanded: RefCell<Option<(TabId, Expanded)>>,
+    controls_scroll: gpui::ScrollHandle,
     pub chosen_username: Option<(String, String)>,
     pub external_always: Option<(String, bool)>,
     pub device_selected: Option<(i32, usize)>,
@@ -129,7 +122,6 @@ impl SiteUi {
     pub fn note_panel_closed(&self) {
         self.refreshed.borrow_mut().take();
         self.featured.borrow_mut().take();
-        self.expanded.borrow_mut().take();
     }
 
     pub fn featured(
@@ -149,16 +141,6 @@ impl SiteUi {
                 list
             }
             None => Vec::new(),
-        }
-    }
-
-    pub fn expanded_for(&self, tab: &TabId) -> Expanded {
-        if let Some((known, section)) = self.expanded.borrow().as_ref()
-            && known == tab
-        {
-            *section
-        } else {
-            Expanded::None
         }
     }
 
@@ -231,7 +213,7 @@ impl SiteUi {
                     SiteAnswer::EngineOffer { .. } => self.offer_remember = false,
                     _ => {}
                 }
-                host.site_answer(tab, answer);
+                host.send(HostCommand::SiteAnswer(tab, answer));
             }
             SiteMsg::Guarded { key, then } => {
                 if self.input_allowed(&key, motion_clock::now()) {
@@ -260,7 +242,6 @@ impl SiteUi {
                 host.page_engine_command(crate::host::PageEngineCommand::Toggle(tab));
             }
             SiteMsg::ToggleAdaptiveDarkMode(_)
-            | SiteMsg::Expand(_)
             | SiteMsg::ZoomHover(_)
             | SiteMsg::ZoomChanged(_)
             | SiteMsg::SelectionChanged => return SiteStep::Window(msg),
@@ -296,18 +277,6 @@ impl BrowserWindowView {
                         self.handle(msg, window, cx);
                     }
                 }
-            }
-            SiteMsg::Expand(section) => {
-                let tab = self.active_tab().map(|t| t.id.clone());
-                let current = tab
-                    .as_ref()
-                    .map_or(Expanded::None, |tab| self.site.expanded_for(tab));
-                let next = if current == section {
-                    Expanded::None
-                } else {
-                    section
-                };
-                *self.site.expanded.borrow_mut() = tab.map(|tab| (tab, next));
             }
             SiteMsg::ZoomHover(over) => {
                 self.site.zoom_hovered = over;
@@ -357,7 +326,7 @@ impl BrowserWindowView {
             SiteAnswer::Popups(_) => self.close_site_popover(&Popover::BlockedPopups, window, cx),
             _ => {}
         }
-        self.host.site_answer(tab, answer);
+        self.host.send(HostCommand::SiteAnswer(tab, answer));
     }
 
     fn close_site_popover(
