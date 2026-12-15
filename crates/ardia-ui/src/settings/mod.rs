@@ -2565,7 +2565,7 @@ impl SettingsWindowView {
             .flex_none()
             .w(px(NAV_WIDTH))
             .h_full()
-            .pt(px(TITLEBAR))
+            .pt(px(search_field::nav_top(window)))
             .flex()
             .flex_col()
             .child(
