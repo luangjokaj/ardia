@@ -32,24 +32,26 @@ struct LibraryView: View {
       }
       .navigationTitle(section.title)
       .navigationBarTitleDisplayMode(.inline)
+      .toolbar(removing: showsPicker ? .title : nil)
       .navigationDestination(for: BookmarkNode.self) { folder in
         BookmarksList(parent: folder.id, title: folder.displayTitle)
       }
       .toolbar {
         if showsPicker {
-          ToolbarItem(placement: .principal) {
+          ToolbarItem(placement: .topBarLeading) {
             LibrarySwitcher(section: $section, budget: CGFloat(LibrarySwitcherFit.toolbarBudget(windowWidth: Double(width))))
           }
-        }
-        if section == .downloads {
-          ToolbarItem(placement: .primaryAction) {
-            Button("Delete All", systemImage: "trash", role: .destructive) { confirmingDeleteDownloads = true }
-              .disabled(!hasFiles)
-          }
+          .sharedBackgroundVisibility(.hidden)
         }
         ToolbarItem(placement: .confirmationAction) {
           Button("Done") { dismiss() }
             .fontWeight(.semibold)
+        }
+        if section == .downloads, hasFiles {
+          ToolbarItem(placement: .bottomBar) {
+            Button("Delete All Downloads", systemImage: "trash", role: .destructive) { confirmingDeleteDownloads = true }
+              .foregroundStyle(SemanticColor.destructive.color)
+          }
         }
       }
       .onPreferenceChange(LibraryHasFilesKey.self) { hasFiles = $0 }

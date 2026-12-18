@@ -218,6 +218,7 @@ void OnEngineShuttingDown() {
   NotifyShutdownWillBegin(NO);
   CloseAllExtensionViews();
   WindowHost::CloseBrowserlessWindows();
+  WindowHost::ReleaseAllProfileKeepAlives();
   [g_delegate engineWillShutDown];
 }
 
@@ -363,6 +364,10 @@ extern "C" __attribute__((visibility("default"))) int ArdiaCoreMain(
   g_ardia_pip_close_pauses_video = pauses;
 }
 
++ (void)setPictureInPictureGlass:(BOOL)glass {
+  g_ardia_pip_glass = glass;
+}
+
 + (void)setAutoPictureInPicture:(BOOL)enabled {
   g_ardia_auto_picture_in_picture_off = !enabled;
   for (Profile* profile : g_browser_process->profile_manager()->GetLoadedProfiles()) {
@@ -412,6 +417,7 @@ extern "C" __attribute__((visibility("default"))) int ArdiaCoreMain(
     return;
   }
   ardiacore::NoteProfileDeleting(chrome_profile);
+  ardiacore::WindowHost::ReleaseProfileKeepAlives(chrome_profile);
   base::WeakPtr<Profile> weak = chrome_profile->GetWeakPtr();
   const base::FilePath path = chrome_profile->GetPath();
   manager->GetDeleteProfileHelper().MaybeScheduleProfileForDeletion(
