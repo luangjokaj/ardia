@@ -3,6 +3,18 @@ import Foundation
 nonisolated public enum PageScripts {
   static let nextFrames = "await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))"
 
+  static let paintedFrames = """
+    if (document.readyState === "loading") { await new Promise(r => document.addEventListener("DOMContentLoaded", r, { once: true })) }
+    \(nextFrames)
+    """
+
+  static let previewIdle = """
+  \(nextFrames)
+  if (typeof requestIdleCallback === "function") {
+    await new Promise(resolve => requestIdleCallback(() => resolve()));
+  }
+  """
+
   public static let mediaWorldName = "ArdiaMedia"
   public static let mediaHandler = "ardiaMedia"
 
@@ -16,6 +28,7 @@ nonisolated public enum PageScripts {
     };
     let last = 0;
     const heard = new WeakSet();
+    let heardVideo = false;
     const floating = (element) => {
       try { return element.webkitPresentationMode === 'picture-in-picture' || document.pictureInPictureElement === element; } catch (error) { return false; }
     };
@@ -23,13 +36,18 @@ nonisolated public enum PageScripts {
       (element.webkitSupportsPresentationMode?.('picture-in-picture') ||
        (document.pictureInPictureEnabled && typeof element.requestPictureInPicture === 'function'));
     const report = (target, given, force) => {
-      if (!target.muted && target.volume > 0) { heard.add(target); }
-      const floater = floating(target) ? null : Array.from(document.querySelectorAll('video')).find((one) => heard.has(one) && floating(one));
+      if (!target.muted && target.volume > 0) {
+        heard.add(target);
+        if (target instanceof HTMLVideoElement) heardVideo = true;
+      }
+      if (!heardVideo && !heard.has(target)) return;
+      const now = Date.now();
+      if (!force && now - last < 1000) return;
+      const floater = !heardVideo || floating(target) ? null :
+        Array.prototype.find.call(document.getElementsByTagName('video'), (one) => heard.has(one) && floating(one));
       const element = floater || target;
       const state = floater ? (floater.paused ? 'paused' : 'playing') : given;
       if (!heard.has(element)) { return; }
-      const now = Date.now();
-      if (!force && now - last < 1000) { return; }
       last = now;
       reported = state === 'ended' ? null : element;
       const pip = floating(element);

@@ -15,8 +15,8 @@ public struct SettingsRoot: View {
 
   private var services: any SettingsServices { injected ?? demo }
 
-  private var rootPage: SettingsPage? {
-    if case .settings(let name) = route, let name { return SettingsPage(name: name) }
+  private var destination: SettingsRootRow? {
+    if case .settings(let name) = route, let name { return SettingsRootRow(route: name) }
     return nil
   }
 
@@ -32,7 +32,7 @@ public struct SettingsRoot: View {
       }
       .presentationDetents([.medium])
     default:
-      SettingsStack(services: services, page: rootPage)
+      SettingsStack(services: services, destination: destination)
         .environment(\.settingsActions, SettingsActions(services: services, model: model))
     }
   }
@@ -48,12 +48,14 @@ private struct SettingsStack: View {
   let services: any SettingsServices
   @Environment(AppModel.self) private var model
   @State private var path: [SettingsPage]
+  @State private var focus: SettingsFocus?
 
-  init(services: any SettingsServices, page: SettingsPage?) {
+  init(services: any SettingsServices, destination: SettingsRootRow?) {
     self.services = services
-    let destination = SettingsDemo.argument("ArdiaSettingsPush").flatMap(SettingsPage.init(name:)) ?? page
-    if let destination, destination.isOffered(services.offers) {
-      _path = State(initialValue: destination.parents + [destination])
+    let destination = SettingsDemo.argument("ArdiaSettingsPush").flatMap(SettingsRootRow.init(route:)) ?? destination
+    if let destination, destination.page.isOffered(services.offers) {
+      _path = State(initialValue: destination.page.parents + [destination.page])
+      _focus = State(initialValue: destination.item.flatMap { $0.isShown(in: services) ? SettingsFocus(item: $0) : nil })
     } else {
       _path = State(initialValue: [])
     }
@@ -61,11 +63,14 @@ private struct SettingsStack: View {
 
   var body: some View {
     NavigationStack(path: $path) {
-      SettingsHome(services: services)
-        .toolbar { doneButton }
-        .navigationDestination(for: SettingsPage.self) { destination in
-          SettingsPageView(page: destination, services: services, path: $path)
-        }
+      SettingsHome(services: services) { row in
+        focus = row.item.map { SettingsFocus(item: $0) }
+        path.append(row.page)
+      }
+      .toolbar { doneButton }
+      .navigationDestination(for: SettingsPage.self) { destination in
+        SettingsPageView(page: destination, services: services, path: $path, focus: $focus)
+      }
     }
   }
 
@@ -111,8 +116,33 @@ struct SettingsPageView: View {
   let page: SettingsPage
   let services: any SettingsServices
   @Binding var path: [SettingsPage]
+  @Binding var focus: SettingsFocus?
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
   var body: some View {
+    ScrollViewReader { proxy in
+      content
+        .environment(\.settingsFocus, focus?.item.page == page ? focus : nil)
+        .task(id: focus?.item) {
+          guard let item = focus?.item, item.page == page else { return }
+          do {
+            try await Task.sleep(for: SettingsFocus.settle)
+            if reduceMotion {
+              proxy.scrollTo(item, anchor: .center)
+            } else {
+              withAnimation(Motion.layout.animation) { proxy.scrollTo(item, anchor: .center) }
+            }
+            focus?.isLit = true
+            try await Task.sleep(for: SettingsFocus.hold)
+            focus?.isLit = false
+            try await Task.sleep(for: SettingsFocus.settle)
+          } catch {}
+          focus = nil
+        }
+    }
+  }
+
+  @ViewBuilder private var content: some View {
     switch page {
     case .general: GeneralPage(services: services)
     case .privacy: PrivacyPage(services: services)
@@ -147,6 +177,7 @@ struct SettingsPageView: View {
 
 struct SettingsHome: View {
   let services: any SettingsServices
+  let open: (SettingsRootRow) -> Void
   @Environment(\.glassClarity) private var clarity
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @State private var query = ""
@@ -159,7 +190,10 @@ struct SettingsHome: View {
     ScrollView {
       LazyVStack(spacing: 0) {
         ForEach(rows) { row in
-          NavigationLink(value: row.page) {
+          Button {
+            searchFocused = false
+            open(row)
+          } label: {
             HStack(spacing: Spacing.tight) {
               rowLabel(row, searching: searching)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -214,7 +248,7 @@ struct SettingsHome: View {
   @ViewBuilder private func rowLabel(_ row: SettingsRootRow, searching: Bool) -> some View {
     let label = TileLabel(
       title: row.title, systemImage: row.systemImage, tint: SettingsTiles.color(row.tint),
-      detail: searching && !row.page.parents.isEmpty ? row.path : nil,
+      detail: searching && (row.item != nil || !row.page.parents.isEmpty) ? row.path : nil,
       appIcon: row.page == .appIcon ? services.appIcon : nil
     )
     .foregroundStyle(SemanticColor.text.scheme.style)

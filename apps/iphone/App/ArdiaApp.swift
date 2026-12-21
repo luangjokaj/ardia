@@ -35,6 +35,12 @@ struct ArdiaApp: App {
     let launch = BuildFlags.isTestBuild ? LaunchOptions(arguments: arguments) : LaunchOptions()
     let tracing = BuildFlags.isTestBuild && arguments.contains("-ArdiaLaunchTrace")
     let withoutCore = BuildFlags.isTestBuild && arguments.contains("-ArdiaNoCore")
+    #if DEBUG
+    if BuildFlags.isTestBuild {
+      WebSession.shared.tracePageFrames = arguments.contains("-ArdiaTracePageFrames")
+      WebSession.shared.skipDataDetection = arguments.contains("-ArdiaSkipDataDetection")
+    }
+    #endif
     let signer = AppLinkSigner()
     let opened = launch.demo || withoutCore ? nil : CoreBootstrap.runtime(tracing: tracing)
     let core: any CoreServices = opened?.0 ?? (launch.demo ? PreviewCoreServices.demo() : PreviewCoreServices())
@@ -65,14 +71,7 @@ struct ArdiaApp: App {
     }
     model.canSearchByVoice = { VoiceAvailability.isAvailable }
     model.airTraffic = AirTrafficStore(matcher: LiveAirTrafficMatcher())
-    model.moveTabToSpace = { tabID, spaceID in
-      deck.deck.refresh()
-      guard let space = deck.deck.snapshot.spaces.first(where: { $0.id == spaceID }) else { return false }
-      let moved = deck.source.perform(.moveToSpace(id: tabID, spaceId: spaceID))
-      deck.deck.selectSpace(space)
-      deck.deck.refresh()
-      return moved
-    }
+    deck.installSpaceRouting()
     live?.start()
     model.apply(launch)
     let integration = SystemIntegration.install(model: model, signer: signer, indexesSpotlight: !launch.demo) { ArdiaShortcuts.refresh() }
@@ -154,6 +153,7 @@ struct ArdiaApp: App {
             .environment(\.duoPageEdge, duoPageEdge)
             .readsScreenLayout(forced: BuildFlags.isTestBuild ? DuoCanvas.mode(defaults: .standard) : nil)
             .modifier(VisibleTabEntity(model: model))
+            .modifier(DeckWarmup(controller: deck, selectedId: model.tabs.selectedId))
         }
       }
       .preferredColorScheme(

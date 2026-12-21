@@ -127,7 +127,7 @@ public final class LiveSettings: SettingsServices {
     let devices = (coordinator.view?.devices ?? []).filter { !$0.isCurrent }.map { device in
       SyncDeviceRow(
         id: device.id, name: device.name, kind: Self.kind(device),
-        lastSeen: device.lastSeen.map { Date(unixMilliseconds: $0).formatted(.relative(presentation: .named)) })
+        lastSeen: device.lastSeen.map { Date(unixMilliseconds: $0).formatted(.relative(presentation: .numeric, unitsStyle: .narrow)) })
     }
     return SyncSummary(
       isEnabled: coordinator.isEnabled,
@@ -182,7 +182,8 @@ public final class LiveSettings: SettingsServices {
   public var passwords: PasswordsState {
     PasswordsState(
       supported: true, enabled: vault.enabled, count: vault.count, offerToSave: vault.offerToSave, neverSaved: hooks.neverSavedCount(),
-      needsPasscode: vault.needsPasscode, lockUnavailable: false, saveFailed: vault.saveFailed, leftOnPhone: false)
+      needsPasscode: vault.needsPasscode || vault.keyProblem == .passcodeRequired, lockUnavailable: vault.keyProblem == .unavailable,
+      saveFailed: vault.saveFailed, leftOnPhone: false, needsPairing: vault.keyProblem == .keyLost)
   }
 
   private var selectedLists: [String] {
@@ -215,7 +216,13 @@ public final class LiveSettings: SettingsServices {
 
   var ruleInputs: [CoreFilterList] {
     let selected = Set(selectedLists)
-    var inputs = bundledLists.filter(selected.contains).map { CoreFilterList(id: $0, source: .bundled) }
+    var inputs = BuiltInBlockRules.inputs(
+      bundled: bundledLists,
+      selected: selected,
+      adsEnabled: bool(.blockingAds),
+      trackersEnabled: bool(.blockingTrackers),
+      cookieBannersEnabled: bool(.blockingCookieBanners)
+    )
     for entry in customLists.entries where selected.contains(entry.id) {
       if let text = customLists.ruleTexts[entry.id] { inputs.append(CoreFilterList(id: entry.id, source: .filters(text: text))) }
     }
